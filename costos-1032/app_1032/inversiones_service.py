@@ -18,7 +18,8 @@ COMPONENTES_AC = ["captación", "aducción", "conducción", "tratamiento",
                   "almacenamiento", "distribución", "macromedición", "otro"]
 COMPONENTES_AL = ["recolección", "transporte", "tratamiento de aguas residuales",
                   "bombeo", "otro"]
-UMBRAL_POIR = 0.80   # 80 % de ejecución para entrar a la BCR₀ (art. 2.1.2.1.3.5.14)
+UMBRAL_POIR = 0.80   # avance de un proyecto (seguimiento); NO es la condición del art. 2.1.2.1.3.5.14,
+                     # que se mide sobre el POIR 688 completo (poir1032_service.condicion_688)
 
 
 def _norm_serv(s):

@@ -9,8 +9,9 @@
   <h1>Base de capital regulado</h1>
   <p class="sub">Base de Capital Regulada (BCR) y Plan de Obras e Inversiones Regulado (POIR). En el
   <b>período de inicio</b> el CMI se remunera solo con el <b>CMI_BCR</b> sobre la <b>BCR₀</b>
-  (art. 2.1.2.1.3.5, par. 1); el <b>CMI_POIR</b> opera desde el <b>primer año tarifario (2027)</b>
-  cuando los proyectos alcanzan el <b>80 %</b> de ejecución (art. 2.1.2.1.3.5.14). Se desarrolla por pasos.</p>
+  (art. 2.1.2.1.3.5, par. 1); el <b>CMI_POIR</b> se cobra desde el <b>primer año tarifario (2027)</b> sobre el POIR 1032 planeado,
+  siempre que la empresa haya ejecutado al menos el <b>80 % del POIR de la Res. 688</b> al 30-jun-2026
+  (art. 2.1.2.1.3.5.14 par. 1). Se desarrolla por pasos.</p>
 </div>
 
 {% set s688 = es_inicio or sec in ('agua','bcr','poir','poir_ejec','bcr_poir') %}
@@ -680,9 +681,9 @@ lógica de la hoja de seguimiento del POIR del modelo.</p>
 {% endif %}
 
 <h3 class="serv-h" style="margin-top:22px">Seguimiento de ejecución (para el recálculo)</h3>
-<p class="muted2">Registra la <b>ejecución real</b> de los proyectos del POIR y revisa el nivel de cumplimiento
-por año tarifario. Al superar el <b>80 %</b> de ejecución y entrar en operación, el valor incurrido se
-incorpora a la BCR del año siguiente (art. 2.1.2.1.3.5.14). Los proyectos se definen primero en
+<p class="muted2">Registra la <b>ejecución real</b> de los proyectos del POIR 688. El cumplimiento que exige la 1032
+para poder cobrar el CMI_POIR (≥ 80 %, art. 2.1.2.1.3.5.14 par. 1) es el del <b>POIR 688 en su conjunto</b>, calculado
+arriba sobre el VNA a r688, no proyecto por proyecto. Los proyectos se definen primero en
 <a href="/empresa/{{ emp.id }}/inversiones?sec=poir">POIR planeado</a>.</p>
 
 {% if proyectos %}
@@ -711,22 +712,6 @@ incorpora a la BCR del año siguiente (art. 2.1.2.1.3.5.14). Los proyectos se de
 </form>
 {% endif %}
 
-<h2 class="serv-h">Nivel de cumplimiento por año tarifario</h2>
-{% if cumpl %}
-<div class="cards">
-  {% for c in cumpl %}
-  <div class="card"><div class="k">Año tarifario {{ c.anio }}</div>
-    <div class="v" style="font-size:22px">{{ (c.pct)|round(1) ~ ' %' if c.pct is not none else '—' }}</div>
-    <div style="margin:6px 0">{{ bar(c.pct or 0, 'var(--good)' if c.supera else ('var(--amber)' if c.en_curso else 'var(--line)')) }}</div>
-    <div class="muted2">Planeado {{ c.planeado|valor('$') }} · Ejecutado {{ c.ejecutado|valor('$') }}</div>
-    <div style="margin-top:6px">{% if c.supera %}<span class="tag ac">≥ 80 % · entra a la BCR</span>{% elif c.en_curso %}<span class="tag" style="background:#f0ead7;color:#8a6d1f">en ejecución</span>{% else %}<span class="tag neg">pendiente</span>{% endif %}</div>
-  </div>
-  {% endfor %}
-</div>
-<p class="hint">Al superar el <b>80 %</b> de ejecución y entrar en operación, el valor incurrido se incorpora a la
-BCR del año siguiente; la no ejecución activa el mecanismo de provisión que la metodología evalúa al cierre
-del quinto año tarifario.</p>
-{% else %}<p class="empty">Aún no hay plan ni ejecución para evaluar el cumplimiento.</p>{% endif %}
 {% endif %}{# fin sec=poir_ejec #}
 
 {# ===================== PASO 5 · COMPENSACIÓN DE LA BASE DE CAPITAL ===================== #}
@@ -1098,46 +1083,6 @@ nivel de cumplimiento. Al entrar en operación, el valor incurrido se incorpora 
 {% endif %}
 
 {% include '_poir1032_balance.html' %}
-
-<h2 class="serv-h">Nivel de cumplimiento por año tarifario</h2>
-{% if cumpl %}
-<div class="cards">
-  {% for c in cumpl %}
-  <div class="card"><div class="k">Año tarifario {{ c.anio }}</div>
-    <div class="v" style="font-size:22px">{{ (c.pct)|round(1) ~ ' %' if c.pct is not none else '—' }}</div>
-    <div style="margin:6px 0">{{ bar(c.pct or 0, 'var(--good)' if c.supera else ('var(--amber)' if c.en_curso else 'var(--line)')) }}</div>
-    <div class="muted2">Planeado {{ c.planeado|valor('$') }} · Ejecutado {{ c.ejecutado|valor('$') }}</div>
-    <div style="margin-top:6px">{% if c.supera %}<span class="tag ac">≥ 80 % · entra a la BCR</span>{% elif c.en_curso %}<span class="tag" style="background:#f0ead7;color:#8a6d1f">en ejecución</span>{% else %}<span class="tag neg">pendiente</span>{% endif %}</div>
-  </div>
-  {% endfor %}
-</div>
-<p class="hint">La ejecución efectiva de las obras del año determina cuánto del POIR 1032 entra a la BCR del año
-siguiente y, con ello, el CMI_POIR reconocido; la no ejecución se somete al mecanismo de provisión y a la
-evaluación de cumplimiento de metas.</p>
-{% else %}<p class="empty">Aún no hay plan ni ejecución del POIR 1032 para evaluar.</p>{% endif %}
-
-<h2 class="serv-h" style="margin-top:22px">Evolución de la BCR y CMI · proyección por año tarifario</h2>
-<p class="muted2">Evolución <b>indicativa</b> de la Base de Capital Regulada: <b>BCR<sub>t</sub> = (BCR<sub>t−1</sub>
-− recuperación de capital) + obras del POIR 1032 que entran en operación</b>. Cada año la BCR se remunera a la
-tasa r y recupera su cuota; las obras del POIR 1032 aportan CMI_POIR (arts. 2.1.2.1.3.5.10, .11 y .14). El POIR
-688 no se suma aquí: su valor ya está incorporado en la BCR₀.</p>
-{% for s in servicios %}{% set pr = proy.get(s) %}
-<h3 style="font-family:var(--head);font-size:14px;color:var(--teal-deep);margin:14px 0 4px">{{ bcr_serv[s] }}
-  <span class="muted2">· demanda {{ pr.demanda|valor('m³') if pr.demanda else 'sin dato' }} · vida útil {{ pr.vida_util|round(0)|int }} años</span></h3>
-<table class="tabla">
-  <thead><tr><th>Año tarifario</th><th class="r">POIR 1032 entra</th><th class="r">BCR al cierre</th>
-    <th class="r">CMI_BCR ($/m³)</th><th class="r">CMI_POIR ($/m³)</th><th class="r">CMI total ($/m³)</th></tr></thead>
-  <tbody>
-    {% for f in pr.filas %}<tr><td class="comp">{{ f.anio }}</td>
-      <td class="num">{{ f.poir_entra|valor('$') if f.poir_entra else '—' }}</td>
-      <td class="num">{{ f.bcr|valor('$') }}</td>
-      <td class="num">{{ f.cmi_bcr|valor('$') if f.cmi_bcr is not none else '—' }}</td>
-      <td class="num">{{ f.cmi_poir|valor('$') if f.cmi_poir is not none else '—' }}</td>
-      <td class="num"><b>{{ f.cmi_total|valor('$') if f.cmi_total is not none else '—' }}</b></td></tr>{% endfor %}
-  </tbody>
-</table>
-{% if not pr.demanda %}<p class="hint">Carga el CCP 2025 o la información comercial de {{ bcr_serv[s] }} para estimar el CMI por m³.</p>{% endif %}
-{% endfor %}
 {% endif %}{# fin sec=poir1032_ejec #}
 
 {# ============================ PASO 4 · ACTIVOS ADMIN. Y OPERATIVOS ============================ #}
@@ -1290,7 +1235,7 @@ corte a <b>30-jun-2026</b> (parágrafo del art. 2.1.2.1.3.5.5).</p>
 {% if sec=='proyeccion' %}
 <h2 class="serv-h">Paso 7 · Proyección del CMI · próximos 5 años tarifarios</h2>
 <p class="muted2">Proyección <b>indicativa</b>: la BCR₀ se remunera a r y recupera su cak; los proyectos del POIR
-entran a la BCR en su año planeado (ejecución ≥ 80 %) y aportan CMI_POIR como anualidad. La demanda se toma
+entran a la BCR en su año planeado (supuesto de ejecución total) y aportan CMI_POIR como anualidad. La demanda se toma
 de lo facturado o del CCP cargado. No altera los costos del <b>período de inicio</b> (jul–dic 2026); solo
 muestra hacia dónde evoluciona el CMI en los años tarifarios siguientes, a partir de la BCR₀ y el POIR.</p>
 {% for s in servicios %}{% set pr = proy.get(s) %}
