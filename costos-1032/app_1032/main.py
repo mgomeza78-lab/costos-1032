@@ -48,6 +48,7 @@ import poir_cmi_service as poir
 import cmict_service as cmict
 import ccp_service as ccp
 import bcr_anual_service as bca
+import poir1032_service as poir1032
 import periodos as per
 import requisitos as req
 import ingesta
@@ -1776,6 +1777,8 @@ def inversiones(request: Request, eid: int):
         proy = {s: bcr.proyeccion(conn, eid, s, r_emp) for s in servicios}
         # BCR expost del año (año 1 en adelante): altas/bajas del período anterior y roll-forward.
         bcr_anual = bca.vista(conn, eid, pa["clave"], r_emp) if sec == "bcr_anual" else None
+        # CMI_POIR (arts. 2.1.2.1.3.5.14 a .17): plan, CMI por año y balance cobrado vs. ejecutado.
+        p1032 = poir1032.vista(conn, eid, r_emp) if sec in ("poir1032", "poir1032_ejec") else None
     return tpl.TemplateResponse(request, "inversiones.html", _ctx(
         request, emp=emp, proyectos=proyectos, resumen=res, sec=sec, marco=marco_sec,
         periodo_activo=pa, es_inicio=req.es_inicio(pa["clave"]),
@@ -1788,11 +1791,65 @@ def inversiones(request: Request, eid: int):
         aps_list=aps_list, aps_nom={a["cod_dane"]: a["municipio"] for a in aps_list},
         bcr_mods=bcr_mods, bcr_cmi=bcr_cmi, cmi_proy=cmi_proy, poir_plan=poir_plan,
         poir_desv=poir_desv, cumpl=cumpl, proy=proy, r_emp=r_emp,
-        comp_det=comp_det, poir_cumpl=poir_cumpl, bcr_anual=bcr_anual,
+        comp_det=comp_det, poir_cumpl=poir_cumpl, bcr_anual=bcr_anual, p1032=p1032,
         puede_cargar=rbac.can(user, "cargar_mensual")))
 
 
 # ------------------------------------------------------------------ BCR expost de los años 1–10
+@app.post("/empresa/{eid}/poir1032-plan-csv")
+def poir1032_plan_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
+    """Carga masiva del POIR 1032 (actualiza o crea por código POIR). Se valida todo antes de guardar."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=poir1032"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    plan, errores = poir1032.validar_plan(ingesta._rows(_leer_csv(archivo)))
+    if errores:
+        txt = f"No se cargó nada. {len(errores)} error(es): " + " · ".join(errores[:8])
+        if len(errores) > 8:
+            txt += f" · y {len(errores) - 8} más"
+        return RedirectResponse(dflt + "&err=" + quote_plus(txt), status_code=303)
+    try:
+        with db.scope_conn(scope_of(user)) as conn:
+            if not _emp_or_redirect(conn, eid):
+                return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+            n = poir1032.guardar_plan(conn, eid, plan, user.get("user_id"))
+    except ValueError as e:
+        return RedirectResponse(dflt + "&err=" + quote_plus(f"No se cargó nada: {e}"), status_code=303)
+    db.audit(scope_of(user), "poir1032_plan", "empresa", eid, f"{n} proyectos")
+    return RedirectResponse(dflt + "&msg=" + quote_plus(f"{n} proyecto(s) del POIR 1032 cargados"), status_code=303)
+
+
+@app.post("/empresa/{eid}/poir1032-ejec-csv")
+def poir1032_ejec_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
+    """Carga la fecha real de operación y el VCost (sin aportes bajo condición) por código POIR."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=poir1032_ejec"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    filas, errores = poir1032.validar_ejecucion(ingesta._rows(_leer_csv(archivo)))
+    if errores:
+        txt = f"No se cargó nada. {len(errores)} error(es): " + " · ".join(errores[:8])
+        return RedirectResponse(dflt + "&err=" + quote_plus(txt), status_code=303)
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        n, faltan = poir1032.guardar_ejecucion(conn, eid, filas)
+    db.audit(scope_of(user), "poir1032_ejec", "empresa", eid, f"{n} actualizados, {len(faltan)} sin proyecto")
+    txt = f"{n} activo(s) del POIR 1032 actualizados"
+    if faltan:
+        txt += f"; {len(faltan)} código(s) no están en el POIR 1032: " + ", ".join(faltan[:10])
+    return RedirectResponse(dflt + ("&msg=" if not faltan else "&err=") + quote_plus(txt), status_code=303)
+
+
 @app.post("/empresa/{eid}/bcr-altas-csv")
 def bcr_altas_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
     """Carga las inversiones que entraron en operación en el PERÍODO ANTERIOR al año tarifario

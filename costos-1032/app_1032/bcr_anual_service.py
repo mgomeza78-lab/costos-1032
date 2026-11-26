@@ -52,8 +52,8 @@ def _num(x):
         s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
-    elif s.count(".") > 1:
-        s = s.replace(".", "")
+    elif s.count(".") > 1 or re.fullmatch(r"-?\d{1,3}\.\d{3}", s):
+        s = s.replace(".", "")           # puntos de miles (es-CO): 1.234.567 · 900.000
     try:
         return float(s)
     except ValueError:
@@ -139,7 +139,7 @@ def _resumen(activos, r, ccp):
             "n": len(activos)}
 
 
-def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_inicio=6):
+def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_inicio=6, poir=None):
     """Cadena de la BCR, activo por activo, desde el período de inicio hasta `hasta_orden`.
 
     activos0: {servicio: [{"nombre", "va", "prr", "terreno"}]}  BCR₀ compensada (dic-2025)
@@ -152,8 +152,13 @@ def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_
               si la aplicación fue tardía) → per = 12/meses (art. 2.1.2.1.3.5.10).
     Para los años 2 en adelante, CCPᵢ₋₂ es el CCP con que se calculó el CMI cobrado en el período
     anterior: el CCP real del período previo a ese, llevado a 12 meses.
+    poir:     {clave_período del año op: {servicio: [{"id","nombre","vpr","prr","entro"}]}} — balance del
+              CMI_POIR (art. 2.1.2.1.3.5.17): VPR > 0 de un activo que entró → nuevo activo de la BCR;
+              VPR < 0 → se descuenta de la BCR por menor PRR y, a igual PRR, mayor valor
+              (art. 2.1.2.1.5.2.1.2).
     Devuelve {"inicio": {servicio: resumen}, "pasos": [...], "avisos": [...]}."""
     avisos = []
+    poir = poir or {}
     estado = {s: [{"id": a.get("id") or a.get("nombre") or f"{s}-{i}", "nombre": a.get("nombre"),
                    "va": float(a["va"] or 0.0),
                    "prr": (prr_efectivo(float(a["prr"])) if a.get("prr") is not None else None),
@@ -175,7 +180,8 @@ def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_
         fin_ant = date(ant["anio"], 12, 31)
         paso = {"periodo": p, "anterior": ant, "precios": d1, "precios_ant": d0, "fa": fa, "at": at,
                 "per": per_, "servicios": {}}
-        servicios = sorted(set(estado) | {a["servicio"] for a in altas.get(ant["clave"], [])})
+        servicios = sorted(set(estado) | {a["servicio"] for a in altas.get(ant["clave"], [])}
+                           | set((poir.get(ant["clave"]) or {}).keys()))
         for s in servicios:
             lst = estado.setdefault(s, [])
             c1 = (ccp_real.get(ant["clave"]) or {}).get(s)          # CCPᵢ₋₁
@@ -207,6 +213,30 @@ def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_
             prr1 = [a for a in lst if a["prr"] == 1 and (a["prr_ant"] or 0) <= 1 and not a["terreno"]]
             for a in lst:
                 a["prr_agotado"] = a in prr1           # con saldo y PRR agotado → PRR = 1 (par. 3)
+            # Balance del CMI_POIR de los activos proyectados para el año anterior (art. .14 par. 3).
+            poir_entran, poir_desc, sin_absorber = [], 0.0, 0.0
+            for m in (poir.get(ant["clave"]) or {}).get(s, []):
+                if m["vpr"] < 0:
+                    poir_desc += -m["vpr"]
+                elif m["entro"] and m["vpr"] > _EPS:
+                    poir_entran.append({"id": m["id"], "nombre": m.get("nombre"), "va": float(m["vpr"]),
+                                        "prr": prr_efectivo(float(m["prr"])) if m.get("prr") else None,
+                                        "terreno": False, "origen": f"POIR 1032 (VPR) · {ant['corto'].lower()}"})
+            if poir_desc > 0:
+                neg = poir_desc
+                for a in sorted(lst, key=lambda a: (prr_efectivo(a["prr"]) or 10 ** 9, -a["va"])):
+                    if neg <= 0:
+                        break
+                    take = min(a["va"], neg)
+                    a["va"] -= take; a["desc_poir"] = take; neg -= take
+                sin_absorber = neg
+                if sin_absorber > _EPS:
+                    avisos.append(f"{p['etiqueta']} · {SERVICIOS.get(s, s)}: el descuento del POIR no ejecutado supera "
+                                  f"la BCR en {sin_absorber:,.0f}; no se puede incluir el CMI en la tarifa "
+                                  "(art. 2.1.2.1.5.2.1.2).")
+                salen += [a for a in lst if a["va"] <= _EPS]
+                lst[:] = [a for a in lst if a["va"] > _EPS]
+            lst.extend(poir_entran)
             # Activos que entraron en operación en el período anterior (VAEO, pesos de dic i−1).
             en_curso, nuevas, v_altas = [], [], 0.0
             for m in (x for x in altas.get(ant["clave"], []) if x["servicio"] == s):
@@ -219,6 +249,8 @@ def rollforward(activos0, ipc, altas, ccp_real, ccp_2025, r, hasta_orden, meses_
                 lst.append(nueva); nuevas.append(nueva); v_altas += nueva["va"]
             ccp_anual = (c1 * per_) if c1 else None                 # CCP del período llevado a 12 meses
             res = _resumen(lst, r, ccp_anual)
+            res.update({"poir_entran": poir_entran, "poir_vpr": sum(x["va"] for x in poir_entran),
+                        "poir_desc": poir_desc, "poir_sin_absorber": sin_absorber})
             res.update({"bcr_ant": bcr_ant, "recup": recup, "ajuste": ajuste, "ccp_1": c1, "ccp_2": c2,
                         "altas": v_altas, "salen": salen, "prr1": prr1, "nuevas": nuevas, "en_curso": en_curso,
                         "activos": [dict(a, prr_ef=prr_efectivo(a["prr"]), cuota=_cuota(a)) for a in lst]})
@@ -275,6 +307,34 @@ def ccp_periodo(conn, empresa_id, p, mes_ini=None):
     return {s: d.get("ccp") for s, d in ind.items()}
 
 
+def meses_inicio_1032(conn, empresa_id):
+    """(mes en que empezó la 1032 en el período de inicio, meses aplicados). Aplicación tardía → menos de 6."""
+    f1032 = conn.execute(text("SELECT fecha_inicio_1032 FROM empresa WHERE id=:e"), {"e": empresa_id}).scalar()
+    mes_ini = per.MES_INICIO
+    if f1032 and f1032.year == per.ANIO_INICIO and f1032.month > per.MES_INICIO:
+        mes_ini = f1032.month
+    return mes_ini, 12 - mes_ini + 1
+
+
+def ccp_reales(conn, empresa_id, hasta_orden):
+    """{clave: {servicio: CCP de los meses del período}} para los períodos 0..hasta_orden−1."""
+    mes_ini, _m = meses_inicio_1032(conn, empresa_id)
+    return {p["clave"]: ccp_periodo(conn, empresa_id, p, mes_ini if p["es_inicio"] else None)
+            for p in per.PERIODOS[:hasta_orden]}
+
+
+def ccp_anual(conn, empresa_id, hasta_k):
+    """{k: {servicio: CCP del año tarifario k en m³/año}} para k = 0..hasta_k (0 = período de inicio
+    llevado a 12 meses con los meses aplicados)."""
+    _mi, meses = meses_inicio_1032(conn, empresa_id)
+    reales = ccp_reales(conn, empresa_id, hasta_k + 1)
+    out = {}
+    for p in per.PERIODOS[:hasta_k + 1]:
+        f = 12.0 / meses if p["es_inicio"] else 12.0 / p["meses"]
+        out[p["orden"]] = {s: (v * f if v else None) for s, v in (reales.get(p["clave"]) or {}).items()}
+    return out
+
+
 def vista(conn, empresa_id, periodo_clave, r_emp):
     """Todo lo que muestra la sección «BCR expost del año» (año tarifario 1 en adelante)."""
     import bcr_service as bcr
@@ -312,18 +372,18 @@ def vista(conn, empresa_id, periodo_clave, r_emp):
     ipuf_ini = ccp_view._ipuf_de_periodo(conn, empresa_id, p_ini)
     ind25 = ccp_view.indicadores(conn, empresa_id, [p_ini["anios_base"][-1]], ipuf_ini) if ipuf_ini is not None else {}
     ccp_2025 = {s: (ind25.get(s) or {}).get("ccp") or (ini.get(s) or {}).get("ccp") for s in activos0}
-    # CCPᵢ₋₁ de cada período anterior al activo (sus meses).
-    # Meses de aplicación de la 1032 en el período de inicio (aplicación tardía: art. 2.1.2.1.3.5.10, per).
-    f1032 = conn.execute(text("SELECT fecha_inicio_1032 FROM empresa WHERE id=:e"), {"e": empresa_id}).scalar()
-    mes_ini_1032 = per.MES_INICIO
-    if f1032 and f1032.year == per.ANIO_INICIO and f1032.month > per.MES_INICIO:
-        mes_ini_1032 = f1032.month
-    meses_inicio = 12 - mes_ini_1032 + 1
-    ccp_real = {p["clave"]: ccp_periodo(conn, empresa_id, p, mes_ini_1032 if p["es_inicio"] else None)
-                for p in per.PERIODOS[:pa["orden"]]}
+    # CCPᵢ₋₁ de cada período anterior al activo (sus meses); aplicación tardía → per (art. 2.1.2.1.3.5.10).
+    _mi, meses_inicio = meses_inicio_1032(conn, empresa_id)
+    ccp_real = ccp_reales(conn, empresa_id, pa["orden"])
     altas = altas_por_periodo(conn, empresa_id)
+    # Balance del CMI_POIR de los activos proyectados hasta el año anterior (art. .14 par. 3 y .17).
+    import poir1032_service as poir
+    res_poir = poir.calcular(poir.activos(conn, empresa_id), ccp_anual(conn, empresa_id, pa["orden"]),
+                             poir.ipc_dic_serie(conn), r_emp or 0.0,
+                             {sv: c["aplica"] for sv, c in poir.condicion_688(conn, empresa_id).items()})
+    ajustes = poir.ajustes_bcr(res_poir, pa["orden"] - 1)
     cadena = rollforward(activos0, _ipc_serie(conn), altas, ccp_real, ccp_2025,
-                         r_emp or 0.0, pa["orden"], meses_inicio)
+                         r_emp or 0.0, pa["orden"], meses_inicio, ajustes)
     cadena["avisos"] = avisos_base + cadena["avisos"]
     return {"periodo": pa, "anterior": ant, "cadena": cadena, "r": r_emp,
             "actual": cadena["pasos"][-1] if cadena["pasos"] else None,

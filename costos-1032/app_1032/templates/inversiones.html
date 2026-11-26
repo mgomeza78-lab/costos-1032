@@ -924,6 +924,8 @@ per = {{ dec(act.per, 0) }}</p>
     <tr><td></td><td colspan="9" class="muted2">{{ d.n }} activo(s) en la base ·
       {{ d.salen|length }} sin valor pendiente que salen · {{ d.prr1|length }} con saldo y PRR agotado (PRR = 1) ·
       {{ d.nuevas|length }} activo(s) nuevo(s){% if d.en_curso %} · {{ d.en_curso|length }} obra(s) en curso (no entran){% endif %}
+      {% if d.poir_entran %} · POIR 1032: {{ d.poir_entran|length }} activo(s) entran con VPR {{ d.poir_vpr|valor('$') }}{% endif %}
+      {% if d.poir_desc %} · descuento por POIR no ejecutado: {{ d.poir_desc|valor('$') }}{% endif %}
       · el CMI_BCR usa el CCP del {{ ba.anterior.etiqueta|lower }} llevado a 12 meses.</td></tr>
   {% endfor %}
   </tbody>
@@ -1055,6 +1057,7 @@ tarifario 1. Puedes precargar el plan aquí; su efecto sobre la BCR y el CMI se 
   <button class="btn" type="submit">Crear / actualizar proyecto</button>
 </form>
 {% endif %}
+{% include '_poir1032_plan.html' %}
 {% endif %}{# fin sec=poir1032 (plan) #}
 
 {# ===================== EJECUCIÓN DE OBRAS DEL AÑO (POIR 1032) ===================== #}
@@ -1093,6 +1096,8 @@ nivel de cumplimiento. Al entrar en operación, el valor incurrido se incorpora 
   <button class="btn" type="submit">Registrar ejecución</button>
 </form>
 {% endif %}
+
+{% include '_poir1032_balance.html' %}
 
 <h2 class="serv-h">Nivel de cumplimiento por año tarifario</h2>
 {% if cumpl %}

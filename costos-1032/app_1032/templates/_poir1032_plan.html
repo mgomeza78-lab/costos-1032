@@ -1,0 +1,68 @@
+{# CMI_POIR de la Res. 1032 (arts. 2.1.2.1.3.5.14 a .16). Datos: poir1032_service.vista → p1032. #}
+{% if p1032 %}{% set P = p1032 %}
+{% macro pct(x) %}{{ '%.1f'|format(x*100)|replace('.', ',') }} %{% endmacro %}
+<h2 class="serv-h" style="margin-top:20px">CMI_POIR · cálculo de la Res. 1032</h2>
+<p class="muted2">Componente <b>ex ante</b> del CMI: se cobra desde el <b>año 1 ({{ P.anio0 + 1 }})</b> sobre los activos
+<b>planeados</b> en el horizonte de 5 años, en pesos de <b>dic-{{ P.anio0 }}</b> (año 0). Por activo:
+cap = VAP/PR · CI_ACT = Σ<sub>at=op+1..5</sub>(cap + r·spr<sub>at−1</sub>)/5 · CMI_POIR_ACT<sub>i</sub> =
+CI_ACT/CCP<sub>i−1</sub> × fa (art. 2.1.2.1.3.5.15 y .16). Un activo que entra en operación en el año 5 no aporta
+en este horizonte (CI_ACT = 0). Cada activo se cobra hasta su año de operación; después pasa al balance.</p>
+
+<h3 class="serv-h">Condición para incluir el CMI_POIR (art. 2.1.2.1.3.5.14 par. 1)</h3>
+<div class="cards">
+  {% for s, c in P.condicion.items() %}
+  <div class="card"><div class="k">{{ bcr_serv.get(s, s) }}</div>
+    <div class="v" style="font-size:18px">{% if c.aplica %}<span class="tag ac">puede incluirlo</span>{% else %}<span class="tag neg">no puede incluirlo</span>{% endif %}</div>
+    <div class="muted2" style="margin-top:6px">{{ c.motivo }}</div></div>
+  {% endfor %}
+</div>
+
+{% for a in P.avisos %}<p class="hint">{{ a }}</p>{% endfor %}
+
+{% if P.activos %}
+<h3 class="serv-h">CMI_POIR por año tarifario ($/m³, pesos de dic del año anterior)</h3>
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>Servicio</th><th class="r">Activos</th><th class="r">Σ VAP</th><th class="r">Σ CI_ACT</th>
+    {% for i in P.anios %}<th class="r">Año {{ i }}<br><span class="muted2">{{ P.anio0 + i }}</span></th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for s, t in P.totales.items() %}<tr>
+    <td class="comp">{{ bcr_serv.get(s, s) }}{% if not P.condicion.get(s, {}).get('aplica', True) %} <span class="tag neg">no aplica</span>{% endif %}</td>
+    <td class="num">{{ t.n }}</td><td class="num">{{ t.vap|valor('$') }}</td><td class="num">{{ t.ci|valor('$') }}</td>
+    {% for i in P.anios %}{% set v = (P.por_anio.get(i) or {}).get(s) %}
+    <td class="num">{{ v|valor('$/m³') if v is not none else '—' }}</td>{% endfor %}</tr>{% endfor %}
+  </tbody>
+</table></div>
+<p class="muted2">"—": falta el CCP del año anterior (se calcula con lo cargado en «CCP y pérdidas») o el IPC de diciembre
+para el fa. El CCP<sub>i−1</sub> del año 1 es el del período de inicio llevado a 12 meses.</p>
+
+<details style="margin:8px 0"><summary>Detalle por activo</summary>
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>Código</th><th>Activo</th><th>Servicio</th><th class="r">op</th><th class="r">VAP</th><th class="r">PR</th>
+    <th class="r">CI_ACT</th>{% for i in P.anios %}<th class="r">CMI año {{ i }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for a in P.activos %}<tr>
+    <td class="comp">{{ a.codigo }}</td><td>{{ a.nombre }}</td><td>{{ bcr_serv.get(a.servicio, a.servicio) }}</td>
+    <td class="num">{{ a.op if a.op is not none else '—' }}{% if a.op %} <span class="muted2">({{ P.anio0 + a.op }})</span>{% endif %}</td>
+    <td class="num">{{ a.vap|valor('$') if a.vap is not none else '—' }}</td>
+    <td class="num">{{ a.pr|valor if a.pr is not none else '—' }}</td>
+    <td class="num">{{ a.ci_act|valor('$') }}</td>
+    {% for i in P.anios %}{% set v = a.cmi.get(i) %}
+    <td class="num">{% if not a.habilitado %}<span class="muted2">no aplica</span>{% elif i in a.cmi %}{{ v|valor('$/m³') if v is not none else '—' }}{% else %}<span class="muted2">vencido</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+  </tbody>
+</table></div></details>
+{% else %}<p class="empty">Aún no hay activos del POIR 1032 clasificados como CMI_POIR.</p>{% endif %}
+
+{% if puede_cargar %}
+<h3 class="serv-h" style="margin-top:16px">Cargar el POIR 1032 desde archivo</h3>
+<p class="muted2">CSV o Excel, una fila por activo. Columnas: <code>{{ P.cols_plan|join(', ') }}</code>. Obligatorias:
+<code>codigo_poir, servicio, valor_planeado, anio_operacion, plazo_recuperacion</code>. <code>valor_planeado</code> = VAP en
+pesos de <b>dic-{{ P.anio0 }}</b>; <code>anio_operacion</code> = año ({{ P.anio0 + 1 }}–{{ P.anio0 + 5 }}) o número 1–5;
+<code>plazo_recuperacion</code> = PR del art. 2.1.2.1.3.5.13. Actualiza o crea por código; si alguna fila tiene error
+no se carga nada.</p>
+<form method="post" action="/empresa/{{ emp.id }}/poir1032-plan-csv" enctype="multipart/form-data" class="carga-form">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <label>Archivo <input type="file" name="archivo" accept=".csv,.xlsx,.xlsm" required></label>
+  <button class="btn" type="submit">Cargar POIR 1032</button>
+</form>
+{% endif %}
+{% endif %}
