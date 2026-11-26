@@ -14,6 +14,7 @@ de los proyectos del POIR que entran en operación (art. 2.1.2.1.3.5.14). Es una
 activo-por-activo corresponde al recálculo anual.
 """
 import math
+import re
 from datetime import date, datetime
 from sqlalchemy import text
 import poir_cmi_service as poir
@@ -196,16 +197,49 @@ def ingesta_activos(conn, empresa_id, filas, usuario_id):
     return ok, err
 
 
-def _fa_ao(conn, anio_op):
-    """Factor de actualización del VI_AO (art. 2.1.2.1.3.5.6): IPC dic-2025 / IPC dic-(año de
-    entrada en operación del activo). None si falta algún IPC."""
-    if not anio_op:
-        return None
+_MES3 = {1: "ene", 2: "feb", 3: "mar", 4: "abr", 5: "may", 6: "jun",
+         7: "jul", 8: "ago", 9: "sep", 10: "oct", 11: "nov", 12: "dic"}
+
+
+def ipc_mes(conn, anio, mes):
+    """IPC (indice_ipc.indice) de un año y mes, o None."""
+    return conn.execute(text("SELECT indice FROM indice_ipc WHERE anio=:a AND mes=:m AND indice IS NOT NULL"),
+                        {"a": int(anio), "m": int(mes)}).scalar()
+
+
+def _mes_txt(ym):
+    """(2022, 2) → 'feb-22'."""
+    return f"{_MES3[ym[1]]}-{ym[0] % 100:02d}"
+
+
+def _fa_ao(conn, fecha):
+    """Factor de actualización del VI_AO a pesos de dic-2025 (art. 2.1.2.1.3.5.6):
+    IPC dic-2025 / IPC del MES y año de compra o avalúo (`fecha_operacion`, 'AAAA-MM-DD' o
+    'AAAA-MM'). La norma solo exige «actualizado a pesos de diciembre de 2025» sin fijar el mes
+    base; se adopta el mes, como el modelo radicado de amb (hoja 06_7_VI_AOM, col. U).
+    Si ese mes no está cargado, se usa el IPC de diciembre de ese año como respaldo (también si la
+    fecha solo trae el año). Una fecha posterior a dic-2025 da un factor menor que 1.
+
+    Devuelve (fa, (anio, mes) del IPC usado). Si no se puede calcular, (None, (anio, mes) que
+    falta) — o (None, None) si la fecha no es válida."""
+    m = re.match(r"^\s*(\d{4})(?:-(\d{1,2}))?", str(fecha or ""))
+    if not m:
+        return None, None
+    anio = int(m.group(1))
+    mes = int(m.group(2)) if m.group(2) else None
+    if mes is not None and not 1 <= mes <= 12:
+        return None, None
     i25 = ipc_dic(conn, 2025)
-    iop = ipc_dic(conn, int(anio_op))
-    if i25 and iop and float(iop) != 0:
-        return float(i25) / float(iop)
-    return None
+    if not i25:
+        return None, (2025, 12)
+    usado = (anio, mes) if mes else None
+    iop = ipc_mes(conn, anio, mes) if mes else None
+    if not iop:                                     # respaldo: IPC de diciembre de ese año
+        usado = (anio, 12)
+        iop = ipc_dic(conn, anio)
+    if not iop or float(iop) == 0:
+        return None, ((anio, mes) if mes else (anio, 12))
+    return float(i25) / float(iop), usado
 
 
 _REM_SI = {"si", "sí", "s", "1", "true", "verdadero", "x"}
@@ -215,7 +249,8 @@ def ingesta_admin_operativos(conn, empresa_id, filas, usuario_id):
     """Carga los activos administrativos y operativos a la BCR₀ como componente 3 (origen VI_AO).
 
     VI_AO₀ = valor neto en libros a 30-jun-2026, actualizado a pesos de dic-2025
-    (× IPC_dic-2025 / IPC_dic-año de operación), art. 2.1.2.1.3.5.6. Reemplaza lo cargado antes.
+    (× IPC dic-2025 / IPC del mes y año de compra o avalúo; respaldo: dic de ese año), art.
+    2.1.2.1.3.5.6 — ver _fa_ao. Reemplaza lo cargado antes.
     · Los activos ya remunerados en el CMI de la 688 se OMITEN (Parágrafo 1, no doble remuneración).
     · Un activo 'compartido' (servicio=3) se reparte por pct_acueducto / pct_alcantarillado.
     · El plazo de recuperación lo asigna el prestador (art. 2.1.2.1.3.5.13); la cuota anual (cak)
@@ -238,11 +273,17 @@ def ingesta_admin_operativos(conn, empresa_id, filas, usuario_id):
             err.append(f"fila {i}: falta valor_neto_jun2026 (o costo_historico)")
             continue
         fo = str(r.get("fecha_operacion") or "").strip()
-        anio_op = int(fo[:4]) if fo[:4].isdigit() else None
-        fa = _fa_ao(conn, anio_op)
+        fa, ym = _fa_ao(conn, fo)
         if fa is None:
-            err.append(f"fila {i}: sin IPC para actualizar (dic-2025 / dic-{anio_op or '?'}); carga los índices DANE")
+            if ym is None:
+                err.append(f"fila {i}: fecha_operacion «{fo}» no válida (use AAAA-MM-DD o AAAA-MM)")
+            elif ym == (2025, 12):
+                err.append(f"fila {i}: falta el IPC de dic-2025 para actualizar; carga los índices DANE")
+            else:
+                falta = _mes_txt(ym) + (f" (ni el de respaldo dic-{ym[0] % 100:02d})" if ym[1] != 12 else "")
+                err.append(f"fila {i}: falta el IPC de {falta}; carga los índices DANE")
             continue
+        fa_txt = (f"{fa:.4f}".replace(".", ",") + f" (IPC dic-25 / IPC {_mes_txt(ym)})")
         vi_ao = float(vneto) * fa
         plazo = _num_x(r.get("plazo_recuperacion"))
         codigo = str(r.get("codigo") or "").strip() or None
@@ -269,7 +310,7 @@ def ingesta_admin_operativos(conn, empresa_id, filas, usuario_id):
             cod = (f"{codigo}-{'AC' if serv == 'acueducto' else 'AL'}") if (codigo and len(repartos) > 1) else codigo
             cak = round(va0 / float(plazo), 2) if (plazo and float(plazo) > 0) else None
             obs = (f"VI_AO · cuenta {cuenta or 's/c'} · {tipo or '-'}/{clase or '-'} · "
-                   f"neto jun-2026 {float(vneto):,.0f} × fa {fa:.4f}"
+                   f"neto jun-2026 {float(vneto):,.0f} × fa {fa_txt}"
                    + (f" · {pct:.0f}% (compartido)" if len(repartos) > 1 else ""))
             d = {"nombre": nombre, "servicio": serv, "componente": 3, "origen": "VI_AO",
                  "va0": va0, "valor_bruto": vb, "plazo_remanente": plazo, "cuota_anual": cak,
