@@ -38,22 +38,27 @@ def anios_con_datos(conn, empresa_id):
         {"e": empresa_id}).all()]
 
 
-def _agg(conn, empresa_id, anios):
+def _agg(conn, empresa_id, anios, meses=None):
     """Por servicio, agregando sobre la VENTANA de años base `anios` (lista): N (Σ suscriptores-mes),
     AF (Σ m³ facturados), meses con dato, y AP (Σ m³ producidos). Para el período de inicio la ventana
-    es [2024, 2025], así que se suma sobre los dos años (art. de la línea base, Res. 1032)."""
+    es [2024, 2025], así que se suma sobre los dos años (art. de la línea base, Res. 1032).
+    `meses` (opcional): lista de (anio, mes) para restringir a los meses de un período (p. ej. el
+    período de inicio jul–dic 2026), en vez de años completos."""
     anios = list(anios or [])
     if not anios:
         return {}
+    ym = [a * 100 + m for a, m in meses] if meses else None
+    f_ym = " AND anio*100+mes = ANY(:ym)" if ym else ""
     com = conn.execute(text(
         "SELECT servicio, COALESCE(SUM(suscriptores),0) n, COALESCE(SUM(m3_facturados),0) af, "
         "       COUNT(*) meses "
-        "FROM carga_mensual WHERE empresa_id=:e AND anio = ANY(:aa) AND cod_dane='' GROUP BY servicio"),
-        {"e": empresa_id, "aa": anios}).mappings().all()
+        "FROM carga_mensual WHERE empresa_id=:e AND anio = ANY(:aa) AND cod_dane=''" + f_ym +
+        " GROUP BY servicio"),
+        {"e": empresa_id, "aa": anios, "ym": ym}).mappings().all()
     mm = {r["servicio"]: float(r["ap"]) for r in conn.execute(text(
         "SELECT servicio, COALESCE(SUM(m3_producido),0) ap FROM macromedicion "
-        "WHERE empresa_id=:e AND anio = ANY(:aa) GROUP BY servicio"),
-        {"e": empresa_id, "aa": anios}).mappings().all()}
+        "WHERE empresa_id=:e AND anio = ANY(:aa)" + f_ym + " GROUP BY servicio"),
+        {"e": empresa_id, "aa": anios, "ym": ym}).mappings().all()}
     out = {}
     for r in com:
         s = r["servicio"]
@@ -70,7 +75,7 @@ def _es_alcantarillado(s):
     return s.lower().startswith("alc")
 
 
-def indicadores(conn, empresa_id, anios, ipuf_estrella):
+def indicadores(conn, empresa_id, anios, ipuf_estrella, meses=None):
     """Indicadores y CCP por servicio para la ventana de años base dada (lista).
 
     CCP según el art. 2.1.2.1.3.3.1 (sin tope): CCP = (ISUF − IPUF*) × N × 12 = AP − IPUF*·N.
@@ -82,7 +87,7 @@ def indicadores(conn, empresa_id, anios, ipuf_estrella):
     el IPUF real se ESTIMA con el del acueducto:
         CCP_al = (ISUF_ac − ICUF_ac + ICUF_al − IPUF*)·N_al = AF_al + (IPUF_real_ac − IPUF*)·N_al.
     """
-    datos = _agg(conn, empresa_id, anios)
+    datos = _agg(conn, empresa_id, anios, meses)
     # IPUF real (por unidad) del acueducto, para estimar el de alcantarillado.
     ipuf_real_ac = None
     for s, d in datos.items():

@@ -1418,7 +1418,7 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
                     if prr and prr > 0:
                         terr["cak"] += va0 / prr
                 if va0 >= 0:
-                    pos.append({"va0": va0, "prr": prr})
+                    pos.append({"va0": va0, "prr": prr, "nombre": r["nombre"], "terreno": es_terr})
                 else:
                     neg += -va0
         vpr0_pos, vpr0_neg = cad["pos"]["vpr0"], cad["neg"]["vpr0"]
@@ -1460,6 +1460,10 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
                   "cmi_ci_signed": cmi_ci_signed,
                   "base_sg": base_sg, "cak_sg": cak_sg, "ci_sg": ci_sg,
                   "terr": terr,
+                  # Detalle por activo ya compensado (VA₀ⱼ a dic-2025, PRRⱼ): punto de partida de
+                  # la BCR expost de los años 1–10 (bcr_anual_service). None sin soporte cargado.
+                  "activos": ([{"nombre": a["nombre"], "va": a["va0d"], "prr": a["prr"],
+                                "terreno": a["terreno"]} for a in pos] if con_soporte else None),
                   "sin_param": r688 is None}
     out["_tipo"] = tipo
     out["_r"] = r_emp

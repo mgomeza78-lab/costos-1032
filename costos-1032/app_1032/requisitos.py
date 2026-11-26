@@ -14,13 +14,14 @@ Claves de sección usadas en el riel y en la validación:
         poir688_ejec (POIR 688 · ejecutado)               — SOLO inicio
         activos      (Activos administrativos y operativos) — siempre
         provision    (Provisión POIR Res. 950)            — siempre
+        bcr_anual    (BCR expost: altas/bajas del período anterior) — DESDE año 1
         poir1032_plan (POIR 1032 · plan de inversiones)   — DESDE año 1
         poir1032_ejec (Ejecución de obras del año)        — DESDE año 1
   · metas: en el inicio solo se identifican; se cuantifican/evalúan DESDE el año 1 (ver `metas_modo`).
 """
 
 SOLO_INICIO = {"bcr_agua688", "bcr0", "poir688_plan", "poir688_ejec"}
-DESDE_ANIO1 = {"poir1032_plan", "poir1032_ejec"}
+DESDE_ANIO1 = {"bcr_anual", "poir1032_plan", "poir1032_ejec"}
 
 
 def es_inicio(periodo_clave):

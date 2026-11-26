@@ -8,3 +8,4 @@ pgdata/
 shots/
 *.log
 .DS_Store
+.venv/

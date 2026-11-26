@@ -1,0 +1,52 @@
+{# Punto de partida del año tarifario 1 en adelante (incluido desde cargar.html, fuente=ref688).
+   Ya no es la metodología anterior (688/825): es la tarifa que se venía APLICANDO en el período
+   anterior, antes del recálculo, en su valor más actualizado. Datos: operacion_service.punto_partida. #}
+{% macro mes_txt(t) %}{% if t %}{{ meses[t[1]] }}-{{ t[0] }}{% else %}—{% endif %}{% endmacro %}
+{% set pp = pp_tarifa %}
+<h2 class="serv-h">Punto de partida · tarifa aplicada en el {{ pp.anterior.etiqueta|lower if not pp.anterior.es_inicio else 'período de inicio' }}</h2>
+<p class="muted2">Para el <b>{{ pp.periodo.etiqueta }}</b> ({{ pp.periodo.anio }}) el punto de partida es la tarifa que se
+venía aplicando en el <b>{{ pp.anterior.etiqueta|lower if not pp.anterior.es_inicio else 'período de inicio' }}</b>
+({{ pp.anterior.fecha_ini }} a {{ pp.anterior.fecha_fin }}), <b>antes del recálculo</b>. Se muestra su valor
+<b>más actualizado</b>: el del último mes de ese período, con las indexaciones que ya se le aplicaron. No se
+digita: sale del motor de indexación mensual.</p>
+
+{% if pp.servicios %}
+<div style="overflow-x:auto"><table class="tabla compact" style="margin-top:6px">
+  <thead><tr>
+    <th>Servicio</th>
+    <th class="r">Cargo fijo<br><span class="muted2">$/suscriptor·mes</span></th>
+    <th class="r">Cargo por consumo<br><span class="muted2">$/m³</span></th>
+    <th>Tarifa del mes</th>
+    <th>A precios de · IPCs<br><span class="muted2">CMA, CMO, CMICT</span></th>
+    <th>A precios de · IPC<br><span class="muted2">CMI</span></th>
+  </tr></thead>
+  <tbody>
+  {% for s in servicios_emp %}{% set d = pp.servicios.get(s) %}
+    <tr>
+      <td class="comp">{{ ref688_serv.get(s, s) }}</td>
+      {% if d %}
+      <td class="num">{{ d.cf|valor('$/susc') }}</td>
+      <td class="num">{{ d.cc|valor('$/m³') }}</td>
+      <td>{{ meses[d.mes] }}-{{ d.anio }}</td>
+      <td><b>{{ mes_txt(d.precios_ipcs) }}</b>{% if d.n_ix_ipcs %} <span class="muted2">· {{ d.n_ix_ipcs }} indexación(es) por gatillo</span>{% endif %}</td>
+      <td><b>{{ mes_txt(d.precios_ipc) }}</b>{% if d.n_ix_ipc %} <span class="muted2">· {{ d.n_ix_ipc }} indexación(es) por gatillo</span>{% endif %}</td>
+      {% else %}
+      <td colspan="5" class="muted2">Sin tarifa del {{ pp.anterior.etiqueta|lower }} en el motor de indexación.</td>
+      {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="muted2" style="margin-top:6px">Cómo leer los precios: los costos de cada período se calculan a precios de
+<b>diciembre del año anterior</b> ({{ 'dic-' ~ (pp.anterior.anio - 1) }} para el {{ pp.anterior.etiqueta|lower }}), se
+actualizan para la <b>aprobación</b> con los <b>últimos IPC e IPCs disponibles</b> y luego se indexan cuando la
+variación alcanza el <b>3 %</b> (art. 2.1.2.1.5.3; art. 125 de la Ley 142). El <b>cargo fijo</b> (CMA) está a
+precios del mes de la última actualización por <b>IPCs</b>. El <b>cargo por consumo</b> combina dos canastas: CMO y
+CMICT a precios de la última actualización por <b>IPCs</b>, y CMI a la última por <b>IPC</b>.</p>
+{% else %}
+<p class="empty">No hay tarifas del {{ pp.anterior.etiqueta|lower if not pp.anterior.es_inicio else 'período de inicio' }} en el
+motor de indexación. Procesa la operación mensual de ese período (<a href="/empresa/{{ emp.id }}/mensual">Operación
+mensual</a>) para que aparezca aquí el punto de partida.</p>
+{% endif %}
+<p class="hint">El punto de partida de la metodología anterior ({{ emp.metodologia_anterior or '688' }}) solo se
+captura en el período de inicio.</p>

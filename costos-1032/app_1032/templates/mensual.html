@@ -125,7 +125,7 @@ el consumo básico. Subsidio/contribución negativo = subsidio; positivo = contr
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <input type="hidden" name="tipo" value="{{ t }}">
     <label>{{ etq }} <span class="muted2">· {{ desc }}</span>
-      <input type="file" name="archivo" accept=".csv" required>
+      <input type="file" name="archivos" accept=".csv" required>
     </label>
     <button class="btn" type="submit">Cargar {{ t }}</button>
   </form>

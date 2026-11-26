@@ -78,7 +78,7 @@ la producción (AP) y con ella la energía y los insumos; el CCP de tarifa usa m
 resultados del estudio.</p>
 
 <div id="sim-root"></div>
-<script id="sim-data" type="application/json">{{ sim_json|safe }}</script>
+<script id="sim-data" type="application/json">{{ sim|tojson }}</script>
 <script>
 (function(){
   const DATA = JSON.parse(document.getElementById('sim-data').textContent);
