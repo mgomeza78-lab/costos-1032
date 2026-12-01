@@ -71,11 +71,11 @@ with db.engine_owner.connect() as cn:
                      {"e": EID}).scalar()
     b = bcr.bcr0_calculo(cn, EID, 0.0903)["acueducto"]
 check(pos is not None and pos > 6.0e10 and pos < 6.5e10, f"VA₀ del activo positivo calculado desde VPR₀ ({pos:.0f})")
-check(abs(b["t"] - 9.9167) < 0.01, f"t = 9,9167 años ({b['t']:.4f})")
+check(abs(b["t"] - 10.0) < 1e-9, f"t = 10 años: jul-2016 a jun-2026 = 120 meses ({b['t']:.4f})")
 check(abs(b["fa0"] - (180.0/114.0)) < 1e-6, f"fa0 = IPC25/IPC14 ({b['fa0']:.4f})")
-check(abs(b["descuento"] - 12465127588) < 5e6, f"descuento = |VA₀ negativo| ({b['descuento']:.0f})")
-check(abs(b["bcr"] - 49860510351) < 5e6, f"BCR₀ compensada ({b['bcr']:.0f})")
-check(b["cmi_bcr"] is not None and abs(b["cmi_bcr"] - 349.77) < 0.5, f"CMI_BCR = CI/CCP ({b['cmi_bcr']:.2f})")
+check(abs(b["descuento"] - 2e9 * 1.1485 ** 10 * 180.0 / 114.0) < 1e3, f"descuento = |VA₀ negativo| ({b['descuento']:.0f})")
+check(abs(b["bcr"] - 8e9 * 1.1485 ** 10 * 180.0 / 114.0) < 1e3, f"BCR₀ compensada ({b['bcr']:.0f})")
+check(b["cmi_bcr"] is not None and abs(b["cmi_bcr"] - 353.83) < 0.5, f"CMI_BCR = CI/CCP ({b['cmi_bcr']:.2f})")
 check(abs(b["ci"] - (b["cak"] + b["bcr"] * 0.0903)) < 1.0, "CI = Σcak + BCR₀·r")
 
 print("== VP de los ingresos (CMI×Q) y derivación del VPR₀ desde VIA688 ==")

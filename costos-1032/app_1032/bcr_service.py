@@ -372,13 +372,18 @@ def plantilla_activos_bytes():
 
 # ---------------- Parámetros 688 y series (agua facturada / CMI cobrado) ----------------
 def _t_anios(fecha_inicio_688, fecha_inicio_1032=None):
-    """Años de aplicación de la 688: desde su inicio hasta el mes anterior al inicio de la 1032
-    (por defecto 30-jun-2026, pero la empresa puede haber aplicado la 1032 más tarde). meses/12."""
+    """Años de aplicación de la 688 (t del art. 2.1.2.1.3.5.5): meses desde su inicio hasta el
+    30-jun-2026, ÷ 12. Si la 1032 empezó antes, hasta el mes anterior a ese inicio."""
     if not fecha_inicio_688:
         return 0.0
-    ey, em = (fecha_inicio_1032.year, fecha_inicio_1032.month) if fecha_inicio_1032 else (2026, 7)
+    # Art. 2.1.2.1.3.5.5: t = meses de aplicación de la 688 HASTA EL 30 DE JUNIO DE 2026, ÷ 12. El
+    # corte es fijo aunque la empresa haya empezado a aplicar la 1032 más tarde (el VA₀ es «hasta el
+    # año tarifario 0 (30 de junio de 2026)»). Se cuentan los meses completos: jul-2016 a jun-2026 = 120.
+    ey, em = (2026, 7)
+    if fecha_inicio_1032 and (fecha_inicio_1032.year, fecha_inicio_1032.month) < (ey, em):
+        ey, em = fecha_inicio_1032.year, fecha_inicio_1032.month
     y, m = fecha_inicio_688.year, fecha_inicio_688.month
-    meses = (ey - y) * 12 + (em - 1 - m)
+    meses = (ey - y) * 12 + (em - m)
     return max(meses, 0) / 12.0
 
 
@@ -1493,6 +1498,26 @@ def _vp_q(conn, empresa_id, servicio, r688):
     return sum(q / ((1 + r688) ** i) for i, q in por_anio.items())
 
 
+def _vp_por_cmi(conn, empresa_id, servicio, r688, tipo, filas):
+    """VP del ingreso por cada $/m³ de CMI del ÚLTIMO tramo, para repartir entre los activos de ese
+    tramo el ingreso REALMENTE facturado durante toda la 688 (art. 2.1.2.1.3.5.5: «si la persona
+    prestadora realizó modificaciones al CMI, deberá utilizar el valor aplicado durante el periodo»).
+
+    Con un solo tramo es el VP(Q) de siempre (cmiⱼ·VP(Q)). Con varios tramos (estudios con
+    inventarios distintos) el VP del componente sale del Paso 1, mes a mes con el CMI vigente
+    (sin terrenos para el BCR), y se reparte según la participación de cada activo en el CMI del
+    último tramo: VP(CMI×Q)ⱼ = cmiⱼ / Σcmi · VP_componente."""
+    vpq = _vp_q(conn, empresa_id, servicio, r688)
+    campo = "bcr" if tipo == "bcr" else "poir"
+    if len(cmi_tramos(conn, empresa_id, servicio).get(campo) or []) <= 1:
+        return vpq
+    ing = ingresos_vp(conn, empresa_id, servicio)
+    tot = ing.get("total_vp_bcr") if tipo == "bcr" else ing.get("total_vp_poir")
+    suma = sum(float(r["cmi"]) for r in filas if r["cmi"] is not None
+               and not (tipo == "bcr" and "TERRENO" in str(r["nombre"] or "").upper()))
+    return (tot / suma) if (tot is not None and suma) else vpq
+
+
 def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
     """Costos de un componente del CMI688 (tipo='bcr' | 'poir') para el PERÍODO DE INICIO, a partir
     del detalle de CMI por proyecto cargado en el Paso 02 y de la validación del Paso 01.
@@ -1567,7 +1592,7 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
         okva0 = fa0 is not None                                   # VA₀ = VPR₀·fa0 requiere fa0
         pos, neg, con_soporte, todos = [], 0.0, False, []
         terr = {"va0": 0.0, "cak": 0.0, "cmi": 0.0, "n": 0}   # subtotal de TERRENOS, para separar el BCR neto
-        vpq = _vp_q(conn, empresa_id, s, r688)   # VP(Q): el sistema calcula el ingreso (no se carga)
+        vpq = _vp_por_cmi(conn, empresa_id, s, r688, tipo, rs)   # VP por $/m³: el sistema calcula el ingreso
         for r in rs:
             via = float(r["valor_via688"]) if r["valor_via688"] is not None else None
             cmi_a = float(r["cmi"]) if r["cmi"] is not None else None
@@ -1906,6 +1931,7 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
                 "SELECT id_activo, nombre, cmi, vpr0, valor_via688, vp_cmi_q, prr, vida_util FROM cmi_proyecto "
                 "WHERE empresa_id=:e AND tipo=:t AND tramo=:tr AND servicio=:s"),
                 {"e": empresa_id, "t": tipo, "tr": tr, "s": s}).mappings().all()
+            vpq_t = _vp_por_cmi(conn, empresa_id, s, r688, tipo, rows)   # ingreso real de todos los tramos
             for rr in rows:
                 if rr["cmi"] is not None:
                     cobrado += float(rr["cmi"])
@@ -1913,7 +1939,7 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
                 cmi_a = float(rr["cmi"]) if rr["cmi"] is not None else None
                 es_terr = "TERRENO" in (str(rr["nombre"]) if rr["nombre"] else "").upper()
                 # Ingreso recuperado vía CMI = cmi × VP(Q) (lo calcula el sistema); terrenos no se descuentan.
-                vp = 0.0 if es_terr else ((cmi_a * vpq) if cmi_a is not None else 0.0)
+                vp = 0.0 if es_terr else ((cmi_a * vpq_t) if cmi_a is not None else 0.0)
                 vpr0 = (via - vp) if via is not None else None   # VPR₀ = VIA − VP(CMI×Q), dic-2014
                 if vpr0 is None or fa0 is None:
                     continue
