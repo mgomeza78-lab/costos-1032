@@ -99,6 +99,17 @@ check(abs(bal["vp_ingresos"] - ing["total"]) < 1.0, "el VP de ingresos entra al 
 check(bal["bcr"] > 5.5e10 and bal["bcr"] < 6.3e10,
       f"VPR₀ derivado de VIA688 − VP(ingresos) → BCR₀ ({bal['bcr']:.0f})")
 
+print("== Terrenos: valor actualizado por IPC, sin capitalizar (art. 2.1.2.1.3.5.4, par. 3) ==")
+adm.post(f"/empresa/{EID}/bcr-activo", data={
+    "csrf": tok, "next": N, "servicio": "acueducto", "componente": "1", "origen": "TERRENO",
+    "nombre": "Terreno bocatoma", "vpr0": "1800000000", "plazo_remanente": "23"}, follow_redirects=False)
+with db.engine_owner.connect() as cn:
+    vt = cn.execute(text("SELECT va0 FROM bcr_activo WHERE empresa_id=:e AND nombre='Terreno bocatoma'"),
+                    {"e": EID}).scalar()
+check(vt is not None and abs(vt - 1800000000 * 180.0 / 114.0) < 1.0,
+      f"VA₀ del terreno = valor × fa0, sin (1+r688)^t ({vt:.0f})")
+check(abs(bcr.va0_de_vpr0(1e9, 0.1228, 10, 1.0) - 1e9 * 1.1228 ** 10) < 1e-3, "VA₀ = VPR₀·(1+r688)^t·fa0")
+
 print("== RLS: un operador de otra empresa (AMB) no edita los parámetros 688 ==")
 amb = cli("operador@amb.com.co")
 tokx = csrf(amb, "/panel")

@@ -57,7 +57,10 @@ def guardar(conn, empresa_id, d, usuario_id):
     if va0 is None and vpr0 is not None:
         p = param_get(conn, empresa_id, serv)
         if p and p["r688"] is not None and p["fecha_inicio_688"] and _fa0(p) is not None:
-            va0 = float(vpr0) * _fa0(p)
+            f1032 = conn.execute(text("SELECT fecha_inicio_1032 FROM empresa WHERE id=:e"),
+                                 {"e": empresa_id}).scalar()
+            va0 = va0_de_vpr0(vpr0, p["r688"], _t_anios(p["fecha_inicio_688"], f1032), _fa0(p),
+                              terreno=es_terreno({"origen": d.get("origen"), "nombre": nombre}))
     vp = d.get("valor_pendiente")
     if vp is None and va0 is not None:
         vp = va0                       # el valor pendiente que integra la BCR (antes de compensar)
@@ -353,7 +356,7 @@ def plantilla_activos_bytes():
         "componente: 1 infraestructura · 2 ambiental/riesgo (OBLIGATORIO). Los activos administrativos y operativos NO van aquí: use plantilla_activos_admin_operativos.",
         "origen: VI287 · VIdif287 · POIR688 · VIDIF_688 · VI_IAR · TERRENO.",
         "via688: valor de inversión del activo en pesos de diciembre de 2014.",
-        "vpr0: valor pendiente por recuperar ($2014). Si lo cargas, el VA₀ se calcula solo (VPR₀·fa0).",
+        "vpr0: valor pendiente por recuperar al inicio de la 688 ($ dic-2014, sin capitalizar). Si lo cargas, el VA₀ se calcula solo: VPR₀·(1+r688)^t·fa0 (terrenos: valor·fa0, sin capitalizar).",
         "va0: valor actualizado ($dic-2025). Opcional; si no, se deriva del VPR₀.",
         "prr: plazo de recuperación remanente (años).  cak: cuota anual de capital ($).",
         "anio_poir / ejecucion_real / fecha_operacion: solo para activos del POIR (VIA=ejecucion/(1+r688)^anio).",
@@ -377,6 +380,26 @@ def _t_anios(fecha_inicio_688, fecha_inicio_1032=None):
     y, m = fecha_inicio_688.year, fecha_inicio_688.month
     meses = (ey - y) * 12 + (em - 1 - m)
     return max(meses, 0) / 12.0
+
+
+def es_terreno(a):
+    """¿El activo es un terreno? Por el origen (TERRENO) o por el nombre (inicia/contiene «TERRENO»)."""
+    og = str((a.get("origen") if hasattr(a, "get") else None) or "").strip().upper()
+    nm = str((a.get("nombre") if hasattr(a, "get") else None) or "").upper()
+    return og == "TERRENO" or "TERRENO" in nm
+
+
+def va0_de_vpr0(vpr0, r688, t, fa0, terreno=False):
+    """VA₀ⱼ del art. 2.1.2.1.3.5.5: VA₀ = VPR₀ × (1 + r688)^t × fa₀ (VPR₀ en dic-2014 al inicio de
+    la 688, sin capitalizar). Terrenos (art. 2.1.2.1.3.5.4, par. 3): valor actualizado por IPC, sin
+    capitalizar ⇒ VA₀ = valor × fa₀. None si falta algún parámetro."""
+    if vpr0 is None or fa0 is None:
+        return None
+    if terreno:
+        return float(vpr0) * fa0
+    if r688 is None or t is None:
+        return None
+    return float(vpr0) * ((1.0 + float(r688)) ** float(t)) * fa0
 
 
 def _fa0(p):
@@ -1269,6 +1292,7 @@ def compensacion_detalle(conn, empresa_id, r_emp=None):
                 serie_q[a_i] = (serie_q.get(a_i) or 0.0) + float(x["q_m3"])
         suma_via = sum(via_de_ejecucion(a, r688) or 0.0 for a in activos
                        if a["servicio"] == s and a["vpr0"] is None and a["va0"] is None
+                       and not es_terreno(a)                    # los terrenos no absorben ingreso
                        and not (a["codigo"] and a["codigo"] in cmi_cod))
         comp = {1: {"pos": [], "neg": []}, 2: {"pos": [], "neg": []}, 3: {"pos": [], "neg": []}}
         for a in activos:
@@ -1277,22 +1301,28 @@ def compensacion_detalle(conn, empresa_id, r_emp=None):
             via688 = via_de_ejecucion(a, r688)
             vpr0 = float(a["vpr0"]) if a["vpr0"] is not None else None
             va0 = a["va0"]
+            terr = es_terreno(a)
             if va0 is None and a["vpr0"] is not None and r688 is not None and t is not None and fa0 is not None:
-                va0 = float(a["vpr0"]) * fa0
+                va0 = va0_de_vpr0(a["vpr0"], r688, t, fa0, terr)     # VPR₀ × (1+r688)^t × fa₀
+            # Terrenos (art. 2.1.2.1.3.5.4, par. 3): valor actualizado por IPC, sin descontar ingreso
+            # (en la 688 no se depreciaban, solo se remuneraban) y sin capitalizar.
+            if va0 is None and terr and via688 is not None and fa0 is not None:
+                vpr0 = float(via688) if vpr0 is None else vpr0
+                va0 = float(via688) * fa0
             # Ingresos por proyecto: VP(CMI×Q) por activo con la modificación vigente año a año
             if (va0 is None and a["vpr0"] is None and a["codigo"] and r688 is not None
                     and t is not None and fa0 is not None):
                 vpq = vp_cmi_q_activo(a["codigo"], mods, cmi_cod, serie_q, r688, fecha_inicio)
                 via = via688
                 if vpq is not None and via is not None:
-                    va0 = (via - vpq) * fa0
+                    va0 = va0_de_vpr0(via - vpq, r688, t, fa0)
                     if vpr0 is None:
                         vpr0 = via - vpq
             # Fallback: VIA688 sin VPR₀, repartiendo el VP de ingresos agregado por VIA
             if (va0 is None and a["vpr0"] is None and a["via688"] is not None and vping is not None
                     and suma_via and r688 is not None and t is not None and fa0 is not None):
                 vp_j = vping * (float(a["via688"]) / suma_via)
-                va0 = (float(a["via688"]) - vp_j) * fa0
+                va0 = va0_de_vpr0(float(a["via688"]) - vp_j, r688, t, fa0)
                 if vpr0 is None:
                     vpr0 = float(a["via688"]) - vp_j
             if va0 is None:
@@ -1466,9 +1496,10 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
         # Cadena de valores del soporte, tal como la calcula el modelo (hojas 06_5 / 06_BCR0),
         # separada por el signo del VPR₀. Es el resumen que se muestra en los Pasos 2/3 (antes de
         # compensar):
-        #   VPR₀ = VIA688 (dic-2014) − VP(CMI·Q) (ingresos, dic-2014)  [dic-2014, SIN capitalizar];
-        #   VA₀ = VPR₀ × fa0  [dic-2025].
-        # El VP(CMI·Q) lo deriva el sistema (cmi × VP(Q)); no se capitaliza por (1+r688)^t.
+        #   VPR₀ = VIA688 (dic-2014) − VP(CMI·Q) (ingresos, dic-2014)  [dic-2014, al inicio de la 688];
+        #   VA₀ = VPR₀ × (1+r688)^t × fa0  [dic-2025] (art. 2.1.2.1.3.5.5);
+        #   terrenos: VA₀ = VIA × fa0, sin descontar ingreso ni capitalizar (art. 2.1.2.1.3.5.4, par. 3).
+        # El VP(CMI·Q) lo deriva el sistema (cmi × VP(Q)).
         cad = {"pos": {"n": 0, "via": 0.0, "vp": 0.0, "dif": 0.0, "vpr0": 0.0, "va0": 0.0},
                "neg": {"n": 0, "via": 0.0, "vp": 0.0, "dif": 0.0, "vpr0": 0.0, "va0": 0.0}}
         okva0 = fa0 is not None                                   # VA₀ = VPR₀·fa0 requiere fa0
@@ -1501,7 +1532,9 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
                 g["dif"] += dif
             g["vpr0"] += vpr0
             if okva0:
-                va0 = vpr0 * fa0
+                va0 = va0_de_vpr0(vpr0, r688, t, fa0, es_terr)
+                if va0 is None:
+                    continue
                 g["va0"] += va0
                 con_soporte = True
                 prr = float(r["prr"]) if r["prr"] is not None else None
@@ -1819,10 +1852,12 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
                 es_terr = "TERRENO" in (str(rr["nombre"]) if rr["nombre"] else "").upper()
                 # Ingreso recuperado vía CMI = cmi × VP(Q) (lo calcula el sistema); terrenos no se descuentan.
                 vp = 0.0 if es_terr else ((cmi_a * vpq) if cmi_a is not None else 0.0)
-                vpr0 = (via - vp) if via is not None else None   # VPR₀ = VIA − VP(CMI×Q), sin capitalizar
+                vpr0 = (via - vp) if via is not None else None   # VPR₀ = VIA − VP(CMI×Q), dic-2014
                 if vpr0 is None or fa0 is None:
                     continue
-                va0 = vpr0 * fa0
+                va0 = va0_de_vpr0(vpr0, r688, t, fa0, es_terr)   # × (1+r688)^t salvo terrenos
+                if va0 is None:
+                    continue
                 # PRR del POIR no se persiste en cmi_proyecto → respaldo con la vida útil.
                 prr = float(rr["prr"]) if rr["prr"] is not None else (
                     float(rr["vida_util"]) if rr["vida_util"] is not None else None)
