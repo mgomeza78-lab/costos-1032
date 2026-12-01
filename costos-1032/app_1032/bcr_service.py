@@ -725,6 +725,48 @@ def cargar_serie_csv(conn, empresa_id, contenido):
     return ok, err
 
 
+def _tramo_bcr_por_mes(conn, empresa_id):
+    """(año‑688, mes) → índice del tramo BCR (1 = el primero). Un tramo nuevo empieza cada vez que
+    cambia el CMI_BCR de la serie de algún servicio (misma regla que `cmi_tramos_componente`, que
+    une los inicios de los servicios). Sirve para aplicar a cada mes los activos del tramo vigente."""
+    vals = {}
+    for x in serie_list(conn, empresa_id):
+        if x["cmi_bcr"] is None:
+            continue
+        k = (int(x["anio_tarifario"]), int(x["mes"] or 0))
+        vals.setdefault(k, {})[x["servicio"]] = round(float(x["cmi_bcr"]), 6)
+    out, prev, idx = {}, None, 0
+    for k in sorted(vals):
+        firma = tuple(sorted(vals[k].items()))
+        if firma != prev:
+            idx += 1
+            prev = firma
+        out[k] = idx
+    return out
+
+
+def _tasas_terrenos(conn, empresa_id, servicio):
+    """CMI de terrenos ($/m³, dic-2014) por TRAMO BCR cargado: {tramo: Σ cmi de los activos-terreno}.
+    Cada estudio de la 688 tuvo su propio inventario (y sus propios terrenos), así que el CMI de
+    terrenos cambia de un tramo a otro."""
+    rows = conn.execute(text(
+        "SELECT tramo, COALESCE(SUM(cmi),0) v FROM cmi_proyecto WHERE empresa_id=:e AND servicio=:s "
+        "AND tipo='bcr' AND strpos(upper(COALESCE(nombre,'')),'TERRENO')>0 GROUP BY tramo"),
+        {"e": empresa_id, "s": servicio}).all()
+    return {int(t): float(v or 0.0) for t, v in rows}
+
+
+def _tasa_terrenos_mes(conn, empresa_id, servicio):
+    """Función (año‑688, mes) → CMI de terrenos del tramo vigente ese mes. Si ese tramo no tiene
+    detalle por activo cargado, usa el del último tramo cargado (comportamiento anterior)."""
+    tasas = _tasas_terrenos(conn, empresa_id, servicio)
+    ult = _tasa_terrenos(conn, empresa_id, servicio)
+    if len(tasas) <= 1:
+        return lambda i, m: ult
+    tr_mes = _tramo_bcr_por_mes(conn, empresa_id)
+    return lambda i, m: tasas.get(tr_mes.get((int(i), int(m or 0))), ult)
+
+
 def _tasa_terrenos(conn, empresa_id, servicio):
     """CMI de terrenos ($/m³, dic-2014) = Σ cmi de los activos-terreno del último tramo BCR del
     servicio (se identifican por el nombre, que inicia en 'TERRENO'). Transversal: en la 688 los
@@ -754,7 +796,7 @@ def ingresos_vp(conn, empresa_id, servicio):
         susc = conn.execute(text("SELECT suscriptores_seg FROM empresa WHERE id=:e"),
                             {"e": empresa_id}).scalar()
         r = r688_de_segmento(segmento_688(susc))
-    ter_rate = _tasa_terrenos(conn, empresa_id, servicio)   # $/m³ dic-2014 de terrenos (transversal)
+    ter_de = _tasa_terrenos_mes(conn, empresa_id, servicio)   # $/m³ dic-2014 de terrenos del tramo vigente
     # Serie mensual: por cada año i el ingreso = Σ_mes (CMI688×Q); VP_i = ingreso_i/(1+r)^i.
     por_anio, meses = {}, []
     for s in serie_list(conn, empresa_id, servicio):
@@ -767,6 +809,7 @@ def ingresos_vp(conn, empresa_id, servicio):
             cmi = (cpoir or 0.0) + (cbcr or 0.0)
         else:
             cmi = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
+        ter_rate = ter_de(i, mes)
         cbcr_neto = (cbcr - ter_rate) if cbcr is not None else None        # BCR₀ sin terrenos
         cter = ter_rate if (cbcr is not None and ter_rate) else None        # terrenos (solo remuneración)
         ingreso = (cmi * q) if (q is not None and cmi is not None) else None
@@ -964,7 +1007,7 @@ def cmi_tramos(conn, empresa_id, servicio):
     el mismo en todas las APS de un mes, así que se consolida por (año‑688, mes)."""
     fecha = conn.execute(text("SELECT fecha_inicio_688 FROM empresa WHERE id=:e"),
                          {"e": empresa_id}).scalar()
-    ter_rate = _tasa_terrenos(conn, empresa_id, servicio)
+    ter_de = _tasa_terrenos_mes(conn, empresa_id, servicio)   # terrenos del tramo vigente cada mes
     mm = {}
     for s in serie_list(conn, empresa_id, servicio):
         key = (int(s["anio_tarifario"]), int(s["mes"] or 0))
@@ -974,6 +1017,7 @@ def cmi_tramos(conn, empresa_id, servicio):
             tot = (cp or 0.0) + (cb or 0.0)
         else:
             tot = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
+        ter_rate = ter_de(*key)
         cb_neto = (cb - ter_rate) if cb is not None else None          # BCR₀ sin terrenos (display)
         ct = ter_rate if (cb is not None and ter_rate) else None        # terrenos (display)
         mm.setdefault(key, {"poir": cp, "bcr": cb, "bcr_neto": cb_neto, "terrenos": ct, "total": tot})
