@@ -9,14 +9,16 @@
   <h1>Base de capital regulado</h1>
   <p class="sub">Base de Capital Regulada (BCR) y Plan de Obras e Inversiones Regulado (POIR). En el
   <b>período de inicio</b> el CMI se remunera solo con el <b>CMI_BCR</b> sobre la <b>BCR₀</b>
-  (art. 2.1.2.1.3.5, par. 1); el <b>CMI_POIR</b> opera desde el <b>primer año tarifario (2027)</b>
-  cuando los proyectos alcanzan el <b>80 %</b> de ejecución (art. 2.1.2.1.3.5.14). Se desarrolla por pasos.</p>
+  (art. 2.1.2.1.3.5, par. 1); el <b>CMI_POIR</b> se cobra desde el <b>primer año tarifario (2027)</b> sobre el POIR 1032 planeado,
+  siempre que la empresa haya ejecutado al menos el <b>80 % del POIR de la Res. 688</b> al 30-jun-2026
+  (art. 2.1.2.1.3.5.14 par. 1). Se desarrolla por pasos.</p>
 </div>
 
 {% set s688 = es_inicio or sec in ('agua','bcr','poir','poir_ejec','bcr_poir') %}
 {% set s1032 = (not es_inicio) or sec in ('poir1032','poir1032_ejec') %}
 {% set ns = namespace(pasos=[]) %}
 {% if s688 %}{% set ns.pasos = ns.pasos + [('agua','Agua facturada'),('bcr','BCR de inicio'),('poir','POIR 688 planeado'),('poir_ejec','POIR 688 ejecutado'),('bcr_poir','POIR 688 · BCR_POIR'),('provision','Provisión POIR (Res. 950)'),('activos','Activos admin. y operativos'),('compensacion','Compensación de la base'),('base','Base de capital y CMI'),('proyeccion','Proyección del CMI')] %}{% endif %}
+{% if not es_inicio %}{% set ns.pasos = ns.pasos + [('bcr_anual','BCR expost del año')] %}{% endif %}
 {% if s1032 %}{% set ns.pasos = ns.pasos + [('poir1032','POIR 1032 · plan'),('poir1032_ejec','Ejecución de obras del año')] %}{% endif %}
 {% if not s688 %}{% set ns.pasos = ns.pasos + [('activos','Activos admin. y operativos'),('provision','Provisión POIR (Res. 950)')] %}{% endif %}
 <div class="tabs">
@@ -679,9 +681,9 @@ lógica de la hoja de seguimiento del POIR del modelo.</p>
 {% endif %}
 
 <h3 class="serv-h" style="margin-top:22px">Seguimiento de ejecución (para el recálculo)</h3>
-<p class="muted2">Registra la <b>ejecución real</b> de los proyectos del POIR y revisa el nivel de cumplimiento
-por año tarifario. Al superar el <b>80 %</b> de ejecución y entrar en operación, el valor incurrido se
-incorpora a la BCR del año siguiente (art. 2.1.2.1.3.5.14). Los proyectos se definen primero en
+<p class="muted2">Registra la <b>ejecución real</b> de los proyectos del POIR 688. El cumplimiento que exige la 1032
+para poder cobrar el CMI_POIR (≥ 80 %, art. 2.1.2.1.3.5.14 par. 1) es el del <b>POIR 688 en su conjunto</b>, calculado
+arriba sobre el VNA a r688, no proyecto por proyecto. Los proyectos se definen primero en
 <a href="/empresa/{{ emp.id }}/inversiones?sec=poir">POIR planeado</a>.</p>
 
 {% if proyectos %}
@@ -710,22 +712,6 @@ incorpora a la BCR del año siguiente (art. 2.1.2.1.3.5.14). Los proyectos se de
 </form>
 {% endif %}
 
-<h2 class="serv-h">Nivel de cumplimiento por año tarifario</h2>
-{% if cumpl %}
-<div class="cards">
-  {% for c in cumpl %}
-  <div class="card"><div class="k">Año tarifario {{ c.anio }}</div>
-    <div class="v" style="font-size:22px">{{ (c.pct)|round(1) ~ ' %' if c.pct is not none else '—' }}</div>
-    <div style="margin:6px 0">{{ bar(c.pct or 0, 'var(--good)' if c.supera else ('var(--amber)' if c.en_curso else 'var(--line)')) }}</div>
-    <div class="muted2">Planeado {{ c.planeado|valor('$') }} · Ejecutado {{ c.ejecutado|valor('$') }}</div>
-    <div style="margin-top:6px">{% if c.supera %}<span class="tag ac">≥ 80 % · entra a la BCR</span>{% elif c.en_curso %}<span class="tag" style="background:#f0ead7;color:#8a6d1f">en ejecución</span>{% else %}<span class="tag neg">pendiente</span>{% endif %}</div>
-  </div>
-  {% endfor %}
-</div>
-<p class="hint">Al superar el <b>80 %</b> de ejecución y entrar en operación, el valor incurrido se incorpora a la
-BCR del año siguiente; la no ejecución activa el mecanismo de provisión que la metodología evalúa al cierre
-del quinto año tarifario.</p>
-{% else %}<p class="empty">Aún no hay plan ni ejecución para evaluar el cumplimiento.</p>{% endif %}
 {% endif %}{# fin sec=poir_ejec #}
 
 {# ===================== PASO 5 · COMPENSACIÓN DE LA BASE DE CAPITAL ===================== #}
@@ -874,6 +860,142 @@ fa0 <b>{{ bA.fa0|round(4) if bA.fa0 is not none else '—' }}</b> · t = <b>{{ b
 {% endfor %}
 {% endif %}
 
+{# ===================== BCR EXPOST DEL AÑO (desde el año 1) · bcr_anual_service ===================== #}
+{% if sec=='bcr_anual' %}
+{% if not bcr_anual %}
+<p class="hint">En el <b>período de inicio</b> la base es la <b>BCR₀</b>, que sale del balance desde la aplicación de
+la metodología anterior (pasos de la 688). La BCR expost por año aplica desde el <b>año tarifario 1</b>.</p>
+{% else %}
+{% set ba = bcr_anual %}{% set act = ba.actual %}
+{% set p_txt = 'dic-' ~ ba.anterior.anio %}{% set pa_txt = 'dic-' ~ (ba.anterior.anio - 1) %}
+{% macro pct(x) %}{{ '%.2f'|format(x*100)|replace('.', ',') }} %{% endmacro %}
+{% macro dec(x, n=4) %}{{ ('%.' ~ n ~ 'f')|format(x)|replace('.', ',') }}{% endmacro %}
+<h2 class="serv-h">BCR expost del {{ ba.periodo.etiqueta|lower }} · cierre del {{ ba.anterior.etiqueta|lower }}</h2>
+<p class="muted2">Componente <b>expost</b> del CMI (<b>CMI_BCR</b>): las obras entran a la base una vez ejecutadas y en
+operación. La BCR al cierre del {{ ba.anterior.etiqueta|lower }} ({{ p_txt }}) se calcula <b>activo por activo</b>
+(art. 2.1.2.1.3.5.10):</p>
+<p class="muted2" style="margin-left:12px">VA<sub>i−1,j</sub> = [VA<sub>i−2,j</sub> − (cak<sub>i−2,j</sub>/CCP<sub>i−2</sub>)·CCP<sub>i−1</sub>
+− (VA<sub>i−2,j</sub>·r/CCP<sub>i−2</sub>)·(CCP<sub>i−1</sub> − CCP<sub>i−2</sub>/per)] · fa, o VAEO<sub>i−1,j</sub> si el activo entró
+en operación en el {{ ba.anterior.etiqueta|lower }}. Los activos sin valor pendiente salen de la base (par. 1). PRR<sub>i−1</sub> =
+PRR<sub>i−2</sub> − AT, al entero mayor; con saldo y PRR ≤ 0, PRR = 1 (art. 2.1.2.1.3.5.12). r = {{ pct(ba.r or 0) }}.</p>
+<p class="muted2">El <b>CMI_POIR</b> (plan cobrado ex ante y su balance de cobrado vs. ejecutado) es un módulo aparte.</p>
+
+{% for a in ba.cadena.avisos %}<p class="hint">{{ a }}</p>{% endfor %}
+
+{% if act %}
+<p class="muted2">fa = IPC {{ p_txt }} / IPC {{ pa_txt }} = <b>{{ dec(act.fa) }}</b> · AT = {{ dec(act.at, 1) }} año(s) ·
+per = {{ dec(act.per, 0) }}</p>
+<div style="overflow-x:auto"><table class="tabla" style="margin-top:6px">
+  <thead><tr><th>Servicio</th>
+    <th class="r">BCR i−2<br><span class="muted2">{{ pa_txt }}</span></th>
+    <th class="r">− Recuperado<br><span class="muted2">Σ cak/CCP<sub>i−2</sub>·CCP<sub>i−1</sub></span></th>
+    <th class="r">− Ajuste rentabilidad<br><span class="muted2">por diferencia de CCP</span></th>
+    <th class="r">CCP<sub>i−2</sub> / CCP<sub>i−1</sub><br><span class="muted2">m³</span></th>
+    <th class="r">+ VAEO<br><span class="muted2">entraron en operación</span></th>
+    <th class="r">= BCR i−1<br><span class="muted2">{{ p_txt }}</span></th>
+    <th class="r">Σ cak</th><th class="r">CI = Σcak + BCR·r</th><th class="r">CMI_BCR<br><span class="muted2">$/m³</span></th></tr></thead>
+  <tbody>
+  {% for s, d in act.servicios.items() %}<tr>
+    <td class="comp">{{ bcr_serv.get(s, s) }}</td>
+    <td class="num">{{ d.bcr_ant|valor('$') }}</td>
+    <td class="num">{{ d.recup|valor('$') }}</td>
+    <td class="num">{{ d.ajuste|valor('$') }}</td>
+    <td class="num">{{ d.ccp_2|valor if d.ccp_2 else '—' }}<br><span class="muted2">{{ d.ccp_1|valor if d.ccp_1 else '—' }}</span></td>
+    <td class="num">{{ d.altas|valor('$') }}</td>
+    <td class="num"><b>{{ d.bcr|valor('$') }}</b></td>
+    <td class="num">{{ d.cak|valor('$') }}</td>
+    <td class="num"><b>{{ d.ci|valor('$') }}</b></td>
+    <td class="num">{{ d.cmi_bcr|valor('$/m³') if d.cmi_bcr is not none else '—' }}</td></tr>
+    <tr><td></td><td colspan="9" class="muted2">{{ d.n }} activo(s) en la base ·
+      {{ d.salen|length }} sin valor pendiente que salen · {{ d.prr1|length }} con saldo y PRR agotado (PRR = 1) ·
+      {{ d.nuevas|length }} activo(s) nuevo(s){% if d.en_curso %} · {{ d.en_curso|length }} obra(s) en curso (no entran){% endif %}
+      {% if d.poir_entran %} · POIR 1032: {{ d.poir_entran|length }} activo(s) entran con VPR {{ d.poir_vpr|valor('$') }}{% endif %}
+      {% if d.poir_desc %} · descuento por POIR no ejecutado: {{ d.poir_desc|valor('$') }}{% endif %}
+      · el CMI_BCR usa el CCP del {{ ba.anterior.etiqueta|lower }} llevado a 12 meses.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+
+{% for s, d in act.servicios.items() %}
+<details style="margin:8px 0"><summary><b>{{ bcr_serv.get(s, s) }}</b> · detalle por activo</summary>
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>Activo</th><th>Origen</th><th class="r">VA i−2</th><th class="r">PRR i−2</th><th class="r">cak i−2</th>
+    <th class="r">CMIⱼ cobrado<br><span class="muted2">$/m³</span></th><th class="r">Recuperado</th><th class="r">Ajuste rent.</th>
+    <th class="r">VA i−1</th><th class="r">PRR i−1</th><th class="r">cak i−1</th></tr></thead>
+  <tbody>
+  {% for a in d.activos %}<tr>
+    <td class="comp">{{ a.nombre or a.id }}{% if a.terreno %} <span class="tag">terreno</span>{% endif %}</td>
+    <td>{{ a.origen }}</td>
+    <td class="num">{{ a.va_ant|valor('$') if a.va_ant is defined else '—' }}</td>
+    <td class="num">{{ a.prr_ant if (a.prr_ant is defined and a.prr_ant is not none) else '—' }}</td>
+    <td class="num">{{ a.cak_ant|valor('$') if a.cak_ant is defined else '—' }}</td>
+    <td class="num">{{ a.cmi_ant|valor('$/m³') if (a.cmi_ant is defined and a.cmi_ant is not none) else '—' }}</td>
+    <td class="num">{{ a.recup|valor('$') if a.recup is defined else '—' }}</td>
+    <td class="num">{{ a.ajuste|valor('$') if a.ajuste is defined else '—' }}</td>
+    <td class="num"><b>{{ a.va|valor('$') }}</b></td>
+    <td class="num">{{ a.prr_ef if a.prr_ef is not none else '—' }}{% if a.prr_agotado %} <span class="tag al">PRR = 1</span>{% endif %}</td>
+    <td class="num">{{ a.cuota|valor('$') }}</td></tr>{% endfor %}
+  {% for a in d.salen %}<tr class="muted2"><td class="comp">{{ a.nombre or a.id }}</td><td>{{ a.origen }}</td>
+    <td class="num">{{ a.va_ant|valor('$') }}</td><td class="num">{{ a.prr_ant if a.prr_ant is not none else '—' }}</td>
+    <td class="num">{{ a.cak_ant|valor('$') }}</td><td class="num">{{ a.cmi_ant|valor('$/m³') if a.cmi_ant is not none else '—' }}</td>
+    <td class="num">{{ a.recup|valor('$') }}</td><td class="num">{{ a.ajuste|valor('$') }}</td>
+    <td colspan="3"><span class="tag neg">sin valor pendiente · sale de la base</span></td></tr>{% endfor %}
+  </tbody>
+</table></div></details>
+{% endfor %}
+
+{% if ba.cadena.pasos|length > 1 %}
+<h3 class="serv-h">Cadena desde la BCR₀</h3>
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>BCR al cierre de</th><th>Precios</th>{% for s in act.servicios %}<th class="r">{{ bcr_serv.get(s, s) }}</th>{% endfor %}</tr></thead>
+  <tbody>
+    <tr><td class="comp">BCR₀ (30-jun-2026)</td><td>dic-{{ ba.cadena.pasos[0].precios_ant[0] }}</td>
+      {% for s in act.servicios %}<td class="num">{{ (ba.cadena.inicio.get(s) or {}).get('bcr', 0)|valor('$') }}</td>{% endfor %}</tr>
+    {% for ps in ba.cadena.pasos %}<tr><td class="comp">{{ ps.anterior.etiqueta }}</td><td>dic-{{ ps.precios[0] }}</td>
+      {% for s in act.servicios %}<td class="num">{{ (ps.servicios.get(s) or {}).get('bcr', 0)|valor('$') }}</td>{% endfor %}</tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endif %}
+
+<h3 class="serv-h" style="margin-top:16px">Activos que entraron en operación en el {{ ba.anterior.etiqueta|lower }}</h3>
+{% if ba.altas_ant %}
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>Id activo</th><th>Nombre</th><th>Servicio</th><th class="r">Valor de adquisición</th><th>Entrada en operación</th>
+    <th class="r">PR (años)</th><th>Estado</th></tr></thead>
+  <tbody>
+  {% for m in ba.altas_ant %}<tr>
+    <td class="comp">{{ m.id_activo }}</td><td>{{ m.nombre or '—' }}</td><td>{{ bcr_serv.get(m.servicio, m.servicio) }}</td>
+    <td class="num">{{ m.valor|valor('$') }}</td><td>{{ m.fecha or '—' }}</td><td class="num">{{ m.vida_util|valor }}</td>
+    <td>{% if m.fecha and m.fecha.year <= ba.anterior.anio %}<span class="tag ac">en operación · entra</span>{% else %}<span class="tag al">obra en curso</span>{% endif %}</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">Aún no se han cargado activos del {{ ba.anterior.etiqueta|lower }}.</p>{% endif %}
+
+{% if puede_cargar %}
+<h3 class="serv-h" style="margin-top:16px">Cargar activos del {{ ba.anterior.etiqueta|lower }}</h3>
+<p class="muted2">CSV o Excel, una fila por activo. Columnas: <code>{{ ba.columnas|join(', ') }}</code>. Obligatorias:
+<code>id_activo, servicio, valor, vida_util</code>. <code>valor</code> = <b>valor de adquisición</b> soportado en los
+estados financieros, en pesos de {{ p_txt }} (art. 2.1.2.1.3.5.10 par. 2). <code>vida_util</code> = plazo de recuperación
+regulado PR del tipo de activo (art. 2.1.2.1.3.5.13). Sin <code>fecha_operacion</code>, o con fecha posterior al
+{{ ba.anterior.fecha_fin }}, es obra en curso y no entra todavía. Cada carga <b>reemplaza</b> los activos ya cargados
+de ese período; si alguna fila tiene error no se carga nada.</p>
+<form method="post" action="/empresa/{{ emp.id }}/bcr-altas-csv" enctype="multipart/form-data" class="carga-form">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <label>Archivo <input type="file" name="archivo" accept=".csv,.xlsx,.xlsm" required></label>
+  <button class="btn" type="submit">Cargar activos</button>
+</form>
+{% if ba.altas_ant %}
+<form method="post" action="/empresa/{{ emp.id }}/bcr-altas/eliminar" style="margin-top:6px"
+      onsubmit="return confirm('¿Eliminar todos los activos cargados de este período?')">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <button class="btn-link" type="submit">eliminar los activos cargados</button>
+</form>
+{% endif %}
+{% endif %}
+{% endif %}
+{% endif %}{# fin sec=bcr_anual #}
+
 {# ===================== POIR 1032 · PLAN DE INVERSIONES (desde el año 1) ===================== #}
 {% if sec=='poir1032' %}
 <h2 class="serv-h">POIR 1032 · plan de inversiones</h2>
@@ -920,6 +1042,7 @@ tarifario 1. Puedes precargar el plan aquí; su efecto sobre la BCR y el CMI se 
   <button class="btn" type="submit">Crear / actualizar proyecto</button>
 </form>
 {% endif %}
+{% include '_poir1032_plan.html' %}
 {% endif %}{# fin sec=poir1032 (plan) #}
 
 {# ===================== EJECUCIÓN DE OBRAS DEL AÑO (POIR 1032) ===================== #}
@@ -959,45 +1082,7 @@ nivel de cumplimiento. Al entrar en operación, el valor incurrido se incorpora 
 </form>
 {% endif %}
 
-<h2 class="serv-h">Nivel de cumplimiento por año tarifario</h2>
-{% if cumpl %}
-<div class="cards">
-  {% for c in cumpl %}
-  <div class="card"><div class="k">Año tarifario {{ c.anio }}</div>
-    <div class="v" style="font-size:22px">{{ (c.pct)|round(1) ~ ' %' if c.pct is not none else '—' }}</div>
-    <div style="margin:6px 0">{{ bar(c.pct or 0, 'var(--good)' if c.supera else ('var(--amber)' if c.en_curso else 'var(--line)')) }}</div>
-    <div class="muted2">Planeado {{ c.planeado|valor('$') }} · Ejecutado {{ c.ejecutado|valor('$') }}</div>
-    <div style="margin-top:6px">{% if c.supera %}<span class="tag ac">≥ 80 % · entra a la BCR</span>{% elif c.en_curso %}<span class="tag" style="background:#f0ead7;color:#8a6d1f">en ejecución</span>{% else %}<span class="tag neg">pendiente</span>{% endif %}</div>
-  </div>
-  {% endfor %}
-</div>
-<p class="hint">La ejecución efectiva de las obras del año determina cuánto del POIR 1032 entra a la BCR del año
-siguiente y, con ello, el CMI_POIR reconocido; la no ejecución se somete al mecanismo de provisión y a la
-evaluación de cumplimiento de metas.</p>
-{% else %}<p class="empty">Aún no hay plan ni ejecución del POIR 1032 para evaluar.</p>{% endif %}
-
-<h2 class="serv-h" style="margin-top:22px">Evolución de la BCR y CMI · proyección por año tarifario</h2>
-<p class="muted2">Evolución <b>indicativa</b> de la Base de Capital Regulada: <b>BCR<sub>t</sub> = (BCR<sub>t−1</sub>
-− recuperación de capital) + obras del POIR 1032 que entran en operación</b>. Cada año la BCR se remunera a la
-tasa r y recupera su cuota; las obras del POIR 1032 aportan CMI_POIR (arts. 2.1.2.1.3.5.10, .11 y .14). El POIR
-688 no se suma aquí: su valor ya está incorporado en la BCR₀.</p>
-{% for s in servicios %}{% set pr = proy.get(s) %}
-<h3 style="font-family:var(--head);font-size:14px;color:var(--teal-deep);margin:14px 0 4px">{{ bcr_serv[s] }}
-  <span class="muted2">· demanda {{ pr.demanda|valor('m³') if pr.demanda else 'sin dato' }} · vida útil {{ pr.vida_util|round(0)|int }} años</span></h3>
-<table class="tabla">
-  <thead><tr><th>Año tarifario</th><th class="r">POIR 1032 entra</th><th class="r">BCR al cierre</th>
-    <th class="r">CMI_BCR ($/m³)</th><th class="r">CMI_POIR ($/m³)</th><th class="r">CMI total ($/m³)</th></tr></thead>
-  <tbody>
-    {% for f in pr.filas %}<tr><td class="comp">{{ f.anio }}</td>
-      <td class="num">{{ f.poir_entra|valor('$') if f.poir_entra else '—' }}</td>
-      <td class="num">{{ f.bcr|valor('$') }}</td>
-      <td class="num">{{ f.cmi_bcr|valor('$') if f.cmi_bcr is not none else '—' }}</td>
-      <td class="num">{{ f.cmi_poir|valor('$') if f.cmi_poir is not none else '—' }}</td>
-      <td class="num"><b>{{ f.cmi_total|valor('$') if f.cmi_total is not none else '—' }}</b></td></tr>{% endfor %}
-  </tbody>
-</table>
-{% if not pr.demanda %}<p class="hint">Carga el CCP 2025 o la información comercial de {{ bcr_serv[s] }} para estimar el CMI por m³.</p>{% endif %}
-{% endfor %}
+{% include '_poir1032_balance.html' %}
 {% endif %}{# fin sec=poir1032_ejec #}
 
 {# ============================ PASO 4 · ACTIVOS ADMIN. Y OPERATIVOS ============================ #}
@@ -1009,7 +1094,7 @@ automáticamente; el <b>valor pendiente</b> que integra la BCR es el VA₀ despu
 
 {% if puede_cargar %}
 <div class="carga-metodo" style="margin:10px 0 14px">
-  <p class="muted2">Carga la <b>plantilla de activos administrativos y operativos</b> (una fila por activo, con su valor neto en libros a 30-jun-2026). El sistema calcula el VI_AO₀ actualizándolo a pesos de dic-2025 (× IPC&nbsp;dic-2025 / IPC del año de operación, art. 2.1.2.1.3.5.6), <b>omite</b> los ya remunerados en el CMI de la 688 (no doble remuneración) y <b>reparte</b> los compartidos por sus %.</p>
+  <p class="muted2">Carga la <b>plantilla de activos administrativos y operativos</b> (una fila por activo, con su valor neto en libros a 30-jun-2026). El sistema calcula el VI_AO₀ actualizándolo a pesos de dic-2025 (× IPC&nbsp;dic-2025 / IPC del mes y año de compra o avalúo indicado en <code>fecha_operacion</code>; si ese mes no está cargado, el de diciembre de ese año; art. 2.1.2.1.3.5.6), <b>omite</b> los ya remunerados en el CMI de la 688 (no doble remuneración) y <b>reparte</b> los compartidos por sus %.</p>
   <form method="post" action="/empresa/{{ emp.id }}/bcr-activos-ao-csv" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ NEXT }}">
     <label class="wide">Plantilla(s) admin/operativos (.xlsx/.csv) <input type="file" name="archivos" accept=".xlsx,.csv,.txt" multiple></label>
@@ -1150,7 +1235,7 @@ corte a <b>30-jun-2026</b> (parágrafo del art. 2.1.2.1.3.5.5).</p>
 {% if sec=='proyeccion' %}
 <h2 class="serv-h">Paso 7 · Proyección del CMI · próximos 5 años tarifarios</h2>
 <p class="muted2">Proyección <b>indicativa</b>: la BCR₀ se remunera a r y recupera su cak; los proyectos del POIR
-entran a la BCR en su año planeado (ejecución ≥ 80 %) y aportan CMI_POIR como anualidad. La demanda se toma
+entran a la BCR en su año planeado (supuesto de ejecución total) y aportan CMI_POIR como anualidad. La demanda se toma
 de lo facturado o del CCP cargado. No altera los costos del <b>período de inicio</b> (jul–dic 2026); solo
 muestra hacia dónde evoluciona el CMI en los años tarifarios siguientes, a partir de la BCR₀ y el POIR.</p>
 {% for s in servicios %}{% set pr = proy.get(s) %}

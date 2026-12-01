@@ -1,0 +1,40 @@
+{# Balance del CMI_POIR: cobrado vs. ejecutado (art. 2.1.2.1.3.5.14 par. 3 y art. .17). Datos: p1032. #}
+{% if p1032 %}{% set P = p1032 %}
+<h2 class="serv-h" style="margin-top:20px">Balance del CMI_POIR · cobrado vs. ejecutado</h2>
+<p class="muted2">Al cierre del año en que cada activo debía entrar en operación (op) se compara lo cobrado con lo
+ejecutado (art. 2.1.2.1.3.5.17): <b>VRec</b> = Σ<sub>at=1..op</sub> CMI_POIR_ACT × CCP × fa × (1+r)<sup>op−at</sup>
+(lo recaudado, capitalizado a r y en pesos de dic del año op). Si el activo <b>entró</b> en ese año:
+<b>VPR = VCost − VRec</b> y pasa a la <b>BCR</b> (CMI_BCR). Si <b>no entró</b>: VPR = −VRec y se <b>descuenta</b> de la
+BCR por menor PRR (art. 2.1.2.1.5.2.1.2); podrá entrar a la BCR cuando opere, como activo nuevo.</p>
+
+{% set vencidos = P.activos|selectattr('vrec', 'ne', none)|list %}
+{% if vencidos %}
+<div style="overflow-x:auto"><table class="tabla compact">
+  <thead><tr><th>Código</th><th>Activo</th><th>Servicio</th><th class="r">op</th><th>Entró</th>
+    <th class="r">VRec</th><th class="r">VCost</th><th class="r">VPR</th><th>Destino</th></tr></thead>
+  <tbody>
+  {% for a in vencidos %}<tr>
+    <td class="comp">{{ a.codigo }}</td><td>{{ a.nombre }}</td><td>{{ bcr_serv.get(a.servicio, a.servicio) }}</td>
+    <td class="num">{{ P.anio0 + a.op }}</td>
+    <td>{% if a.entro %}sí · {{ a.fecha_real }}{% elif a.fecha_real %}fuera del año ({{ a.fecha_real }}){% else %}no{% endif %}</td>
+    <td class="num">{{ a.vrec|valor('$') }}</td>
+    <td class="num">{{ a.vcost|valor('$') if (a.entro and a.vcost is not none) else '—' }}</td>
+    <td class="num"><b>{{ a.vpr|valor('$') }}</b></td>
+    <td>{% if a.vpr > 0 and a.entro %}<span class="tag ac">entra a la BCR</span>{% else %}<span class="tag neg">descuento de la BCR</span>{% endif %}</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+<p class="muted2">El efecto en la base se ve en <a href="/empresa/{{ emp.id }}/inversiones?sec=bcr_anual">BCR expost del año</a>.</p>
+{% else %}<p class="empty">Todavía no hay activos del POIR 1032 cuyo año de operación haya transcurrido con datos
+completos (CMI cobrado, CCP del año e IPC de diciembre).</p>{% endif %}
+
+{% if puede_cargar %}
+<h3 class="serv-h" style="margin-top:16px">Cargar la ejecución (fecha real y VCost)</h3>
+<p class="muted2">CSV o Excel. Columnas: <code>{{ P.cols_ejec|join(', ') }}</code>. <code>vcost</code> = costo incurrido
+<b>sin aportes bajo condición</b>, en pesos de dic del año en que entró en operación. Se actualiza por código POIR.</p>
+<form method="post" action="/empresa/{{ emp.id }}/poir1032-ejec-csv" enctype="multipart/form-data" class="carga-form">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <label>Archivo <input type="file" name="archivo" accept=".csv,.xlsx,.xlsm" required></label>
+  <button class="btn" type="submit">Cargar ejecución</button>
+</form>
+{% endif %}
+{% endif %}

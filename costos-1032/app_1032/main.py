@@ -14,12 +14,14 @@ import os
 import re
 import json
 from datetime import datetime, timezone
+from urllib.parse import quote_plus
 from fastapi import FastAPI, Request, Form, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import text
 
 import config, db, rbac, nucleo_service
@@ -45,6 +47,8 @@ import bcr_service as bcr
 import poir_cmi_service as poir
 import cmict_service as cmict
 import ccp_service as ccp
+import bcr_anual_service as bca
+import poir1032_service as poir1032
 import periodos as per
 import requisitos as req
 import ingesta
@@ -54,7 +58,9 @@ import security as sec
 from security import (verify_password, session_user, scope_of, ensure_csrf, csrf_ok,
                       hash_password, password_issues)
 
-app = FastAPI(title="Estudios de costos CRA 1032 — plataforma multiempresa")
+# En producción no se publican /docs, /redoc ni /openapi.json (listarían todas las rutas sin login).
+_sin_docs = {"docs_url": None, "redoc_url": None, "openapi_url": None} if config.IS_PROD else {}
+app = FastAPI(title="Estudios de costos CRA 1032 — plataforma multiempresa", **_sin_docs)
 
 
 # ---------------- cabeceras de seguridad ----------------
@@ -66,7 +72,9 @@ class SecurityHeaders(BaseHTTPMiddleware):
         resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "      # tipografías de base.html
             "script-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; "
             "base-uri 'self'; object-src 'none'")
         if config.IS_PROD:
@@ -1163,6 +1171,11 @@ async def cargar_sui_lote(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    # El trabajo (BD síncrona + openpyxl) va en un hilo para no bloquear el event loop.
+    return await run_in_threadpool(_cargar_sui_lote, request, eid, form)
+
+
+def _cargar_sui_lote(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf"))):
         return bad
     user = session_user(request)
@@ -1723,7 +1736,7 @@ def inversiones(request: Request, eid: int):
         return r
     user = session_user(request)
     sec = request.query_params.get("sec") or "agua"
-    if sec not in ("agua", "bcr", "poir", "poir_ejec", "bcr_poir", "compensacion", "base", "poir1032", "poir1032_ejec", "activos", "provision", "proyeccion"):
+    if sec not in ("agua", "bcr", "poir", "poir_ejec", "bcr_poir", "compensacion", "base", "poir1032", "poir1032_ejec", "activos", "provision", "proyeccion", "bcr_anual"):
         sec = "agua"
     # El POIR del marco 1032 (prospectivo, desde el año 1) se separa del POIR 688 (histórico, inicio).
     marco_sec = "1032" if sec in ("poir1032", "poir1032_ejec") else "688"
@@ -1762,6 +1775,10 @@ def inversiones(request: Request, eid: int):
         poir_desv = bcr.poir_desviacion(conn, eid)          # ejecutado vs planeado (Paso 4)
         cumpl = bcr.cumplimiento(conn, eid, marco=marco_sec)
         proy = {s: bcr.proyeccion(conn, eid, s, r_emp) for s in servicios}
+        # BCR expost del año (año 1 en adelante): altas/bajas del período anterior y roll-forward.
+        bcr_anual = bca.vista(conn, eid, pa["clave"], r_emp) if sec == "bcr_anual" else None
+        # CMI_POIR (arts. 2.1.2.1.3.5.14 a .17): plan, CMI por año y balance cobrado vs. ejecutado.
+        p1032 = poir1032.vista(conn, eid, r_emp) if sec in ("poir1032", "poir1032_ejec") else None
     return tpl.TemplateResponse(request, "inversiones.html", _ctx(
         request, emp=emp, proyectos=proyectos, resumen=res, sec=sec, marco=marco_sec,
         periodo_activo=pa, es_inicio=req.es_inicio(pa["clave"]),
@@ -1774,9 +1791,118 @@ def inversiones(request: Request, eid: int):
         aps_list=aps_list, aps_nom={a["cod_dane"]: a["municipio"] for a in aps_list},
         bcr_mods=bcr_mods, bcr_cmi=bcr_cmi, cmi_proy=cmi_proy, poir_plan=poir_plan,
         poir_desv=poir_desv, cumpl=cumpl, proy=proy, r_emp=r_emp,
-        comp_det=comp_det, poir_cumpl=poir_cumpl,
+        comp_det=comp_det, poir_cumpl=poir_cumpl, bcr_anual=bcr_anual, p1032=p1032,
         puede_cargar=rbac.can(user, "cargar_mensual")))
 
+
+# ------------------------------------------------------------------ BCR expost de los años 1–10
+@app.post("/empresa/{eid}/poir1032-plan-csv")
+def poir1032_plan_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
+    """Carga masiva del POIR 1032 (actualiza o crea por código POIR). Se valida todo antes de guardar."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=poir1032"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    plan, errores = poir1032.validar_plan(ingesta._rows(_leer_csv(archivo)))
+    if errores:
+        txt = f"No se cargó nada. {len(errores)} error(es): " + " · ".join(errores[:8])
+        if len(errores) > 8:
+            txt += f" · y {len(errores) - 8} más"
+        return RedirectResponse(dflt + "&err=" + quote_plus(txt), status_code=303)
+    try:
+        with db.scope_conn(scope_of(user)) as conn:
+            if not _emp_or_redirect(conn, eid):
+                return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+            n = poir1032.guardar_plan(conn, eid, plan, user.get("user_id"))
+    except ValueError as e:
+        return RedirectResponse(dflt + "&err=" + quote_plus(f"No se cargó nada: {e}"), status_code=303)
+    db.audit(scope_of(user), "poir1032_plan", "empresa", eid, f"{n} proyectos")
+    return RedirectResponse(dflt + "&msg=" + quote_plus(f"{n} proyecto(s) del POIR 1032 cargados"), status_code=303)
+
+
+@app.post("/empresa/{eid}/poir1032-ejec-csv")
+def poir1032_ejec_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
+    """Carga la fecha real de operación y el VCost (sin aportes bajo condición) por código POIR."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=poir1032_ejec"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    filas, errores = poir1032.validar_ejecucion(ingesta._rows(_leer_csv(archivo)))
+    if errores:
+        txt = f"No se cargó nada. {len(errores)} error(es): " + " · ".join(errores[:8])
+        return RedirectResponse(dflt + "&err=" + quote_plus(txt), status_code=303)
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        n, faltan = poir1032.guardar_ejecucion(conn, eid, filas)
+    db.audit(scope_of(user), "poir1032_ejec", "empresa", eid, f"{n} actualizados, {len(faltan)} sin proyecto")
+    txt = f"{n} activo(s) del POIR 1032 actualizados"
+    if faltan:
+        txt += f"; {len(faltan)} código(s) no están en el POIR 1032: " + ", ".join(faltan[:10])
+    return RedirectResponse(dflt + ("&msg=" if not faltan else "&err=") + quote_plus(txt), status_code=303)
+
+
+@app.post("/empresa/{eid}/bcr-altas-csv")
+def bcr_altas_csv(request: Request, eid: int, archivo: UploadFile = File(...), csrf: str = Form("")):
+    """Carga las inversiones que entraron en operación en el PERÍODO ANTERIOR al año tarifario
+    activo (reemplaza las ya cargadas de ese período). Se valida todo antes de guardar."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=bcr_anual"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    altas, errores = bca.validar_filas(ingesta._rows(_leer_csv(archivo)))
+    if errores:
+        txt = f"No se cargó nada. {len(errores)} error(es): " + " · ".join(errores[:8])
+        if len(errores) > 8:
+            txt += f" · y {len(errores) - 8} más"
+        return RedirectResponse(dflt + "&err=" + quote_plus(txt), status_code=303)
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        pa = _periodo_activo(conn, eid)
+        if pa["es_inicio"]:
+            return RedirectResponse(dflt + "&err=" + quote_plus(
+                "En el período de inicio la base es la BCR₀ (balance desde la 688)."), status_code=303)
+        ant = per.PERIODOS[pa["orden"] - 1]
+        n = bca.guardar(conn, eid, ant["clave"], altas, user.get("user_id"))
+    db.audit(scope_of(user), "bcr_altas", "empresa", eid, f"{ant['clave']}: {n}")
+    return RedirectResponse(dflt + "&msg=" + quote_plus(
+        f"{n} inversión(es) del {ant['etiqueta'].lower()} cargada(s)"), status_code=303)
+
+
+@app.post("/empresa/{eid}/bcr-altas/eliminar")
+def bcr_altas_eliminar(request: Request, eid: int, csrf: str = Form("")):
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=bcr_anual"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(dflt + "&err=No+autorizado", status_code=303)
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        pa = _periodo_activo(conn, eid)
+        if pa["es_inicio"]:
+            return RedirectResponse(dflt, status_code=303)
+        ant = per.PERIODOS[pa["orden"] - 1]
+        bca.eliminar(conn, eid, ant["clave"])
+    db.audit(scope_of(user), "bcr_altas_eliminar", "empresa", eid, ant["clave"])
+    return RedirectResponse(dflt + "&msg=" + quote_plus(f"Se eliminaron las inversiones del {ant['etiqueta'].lower()}"),
+                            status_code=303)
 
 def _fnum(x):
     x = (x or "").strip().replace(",", ".")
@@ -1921,6 +2047,10 @@ async def aps_guardar(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    return await run_in_threadpool(_aps_guardar, request, eid, form)
+
+
+def _aps_guardar(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf"))):
         return bad
     user = session_user(request)
@@ -2897,7 +3027,7 @@ def suficiencia(request: Request, eid: int):
         })
     return tpl.TemplateResponse(request, "suficiencia.html", _ctx(
         request, emp=emp, serv=serv, tot_ing=tot_ing, meses=ops.MESES,
-        sim=sim, sim_json=json.dumps(sim)))
+        sim=sim))
 
 
 # ------------------------------------------------------------------ Menú único «Cargar información»
@@ -2965,6 +3095,8 @@ def cargar_info(request: Request, eid: int):
         costos = cpart.lista(conn, eid)
         ajuste_coc = cpart.ajuste_coc(conn, eid)
         ref688_rows = ref688.por_servicio(conn, eid)   # punto de partida 688 (solo período de inicio)
+        # Año 1 en adelante: punto de partida = tarifa aplicada en el período anterior (más actualizada).
+        pp_tarifa = ops.punto_partida(conn, eid, pa["clave"]) if fuente == "ref688" else None
         sub_factores = subc.factores_por_anio(conn, eid)   # factores subsidio/contribución por vigencia
         sub_acuerdos = subc.acuerdos_por_anio(conn, eid)   # acuerdo del concejo por vigencia
         energia = eq.energia_lista(conn, eid)
@@ -3011,7 +3143,7 @@ def cargar_info(request: Request, eid: int):
         ivh_opc=ccp.IVH_OPC, met_opc=ccp.MET_OPC,
         meses=ops.MESES, anios_tar=ANIOS_TAR, cat_cp=cpart.CATEGORIAS,
         serv_cp=cpart.SERVICIOS, periodos_carga=per.periodos_cargables(),
-        ref688=ref688_rows, ref688_serv=ref688.SERVICIOS,
+        ref688=ref688_rows, ref688_serv=ref688.SERVICIOS, pp_tarifa=pp_tarifa,
         ref688_seg=bcr.segmento_688(emp["suscriptores_seg"]),
         ref688_r=bcr.r688_de_segmento(bcr.segmento_688(emp["suscriptores_seg"])),
         sub_factores=sub_factores, sub_acuerdos=sub_acuerdos, sub_clases=ops.CLASES,
@@ -3547,6 +3679,10 @@ async def cmict_ajustes(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    return await run_in_threadpool(_cmict_ajustes, request, eid, form)
+
+
+def _cmict_ajustes(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf", ""))):
         return bad
     user = session_user(request); dflt = _cmict_dflt(eid)
@@ -3688,6 +3824,10 @@ async def tasa_soporte_subir(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    return await run_in_threadpool(_tasa_soporte_subir, request, eid, form)
+
+
+def _tasa_soporte_subir(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf", ""))):
         return bad
     user = session_user(request); dflt = _cmict_dflt(eid)
@@ -3703,7 +3843,7 @@ async def tasa_soporte_subir(request: Request, eid: int):
         for up in form.getlist("archivo"):
             if not getattr(up, "filename", ""):
                 continue
-            data = await up.read()
+            data = up.file.read()
             if not data:
                 continue
             ext = up.filename.rsplit(".", 1)[-1].lower() if "." in up.filename else ""
@@ -4170,6 +4310,10 @@ async def bcr_activos_csv(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    return await run_in_threadpool(_bcr_activos_csv, request, eid, form)
+
+
+def _bcr_activos_csv(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf"))):
         return bad
     user = session_user(request)
@@ -4184,7 +4328,7 @@ async def bcr_activos_csv(request: Request, eid: int):
         for arch in archivos:
             if not getattr(arch, "filename", ""):
                 continue
-            raw = await arch.read()
+            raw = arch.file.read()
             filas, e = bcr.leer_archivo_activos(raw, arch.filename)
             if e:
                 errs.append(f"{arch.filename}: {e}"); continue
@@ -4203,6 +4347,10 @@ async def bcr_activos_ao_csv(request: Request, eid: int):
     if (r := _need_login(request)):
         return r
     form = await request.form()
+    return await run_in_threadpool(_bcr_activos_ao_csv, request, eid, form)
+
+
+def _bcr_activos_ao_csv(request: Request, eid: int, form):
     if (bad := _bad_csrf(request, form.get("csrf"))):
         return bad
     user = session_user(request)
@@ -4217,7 +4365,7 @@ async def bcr_activos_ao_csv(request: Request, eid: int):
         for arch in archivos:
             if not getattr(arch, "filename", ""):
                 continue
-            raw = await arch.read()
+            raw = arch.file.read()
             filas, e = bcr.leer_archivo_activos(raw, arch.filename)
             if e:
                 errs.append(f"{arch.filename}: {e}"); continue

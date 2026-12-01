@@ -45,9 +45,11 @@ with db.engine_owner.connect() as conn:
         "SELECT tv.mes, tv.indexado, tv.cargo_fijo FROM tarifa_vigente tv JOIN empresa e ON e.id=tv.empresa_id "
         "WHERE e.codigo='LAS_CEIBAS' AND tv.servicio='acueducto' ORDER BY tv.mes")).mappings().all()
 porm = {r["mes"]: r for r in rows}
-check(not porm[10]["indexado"] and abs(porm[10]["cargo_fijo"] - base_cf) < 0.01,
-      "oct (var 2,30%) NO indexa: tarifa = base")
-check(porm[11]["indexado"] and abs(porm[11]["cargo_fijo"] - base_cf * 1.031) < 0.5,
+# Base a precios de dic-2025 (IPCs 97,0) → actualizada para la aprobación a jun-2026 (100,0).
+base_aprob = base_cf * 100.0 / 97.0
+check(not porm[10]["indexado"] and abs(porm[10]["cargo_fijo"] - base_aprob) < 0.01,
+      "oct (var 2,30%) NO indexa: tarifa = base actualizada a la aprobación")
+check(porm[11]["indexado"] and abs(porm[11]["cargo_fijo"] - base_aprob * 1.031) < 0.5,
       f"nov (var 3,10%) indexa: cargo fijo = base×1,031 ({porm[11]['cargo_fijo']:.2f})")
 check(not porm[12]["indexado"] and abs(porm[12]["cargo_fijo"] - porm[11]["cargo_fijo"]) < 0.01,
       "dic mantiene la tarifa indexada (gatillo reiniciado)")

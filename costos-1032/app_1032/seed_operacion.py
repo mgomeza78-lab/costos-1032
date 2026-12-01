@@ -12,8 +12,11 @@ from sqlalchemy import text
 from db import engine_owner
 import operacion_service as ops
 
-# IPC e IPCs (número índice) ilustrativos; el gatillo del 3 % dispara en nov-2026.
-IPC = {(2026, 7): 100.000, (2026, 8): 100.800, (2026, 9): 101.500,
+# IPC e IPCs (número índice) ilustrativos. Los costos del inicio están a precios de dic-2025
+# (97,0); sin acto de aprobación registrado, el motor los actualiza al último índice antes del
+# período (jun-2026 = 100,0) y el gatillo del 3 % dispara en nov-2026 (103,1 / 100,0).
+IPC = {(2025, 12): 97.000, (2026, 6): 100.000,
+       (2026, 7): 100.000, (2026, 8): 100.800, (2026, 9): 101.500,
        (2026, 10): 102.300, (2026, 11): 103.100, (2026, 12): 103.700}
 
 # Carga mensual agregada (gancho previo) para el tablero de tarifa vigente.

@@ -53,7 +53,8 @@
 </form>
 {% endif %}
 
-{% set pasos = [('comercial','Comercial'),('agua','Producción y Suministro de Agua y Fap'),('balance','Información Contable'),('costos','Costos Particulares'),('cmict','Impuestos, contribuciones y tasas')] %}
+{# Misma lista y orden que el menú lateral (base.html, «Gestión de información»). #}
+{% set pasos = [('ref688','Punto de partida'),('comercial','Comercial'),('agua','Producción y Suministro de Agua y Fap'),('balance','Información Contable'),('costos','Costos Particulares'),('cmict','Impuestos, contribuciones y tasas'),('subsidios','Subsidios y contribuciones')] %}
 {% set idx = namespace(i=0) %}
 {% for pp in pasos %}{% if pp[0]==fuente %}{% set idx.i = loop.index0 %}{% endif %}{% endfor %}
 <div class="paso-nav">
@@ -66,9 +67,12 @@
 </div>
 
 {# ---------------- COMERCIAL ---------------- #}
-{# ===== PUNTO DE PARTIDA 688 (gestión de la información · solo período de inicio) ===== #}
+{# ===== PUNTO DE PARTIDA (gestión de la información)
+   · Período de inicio: último costo de referencia de la metodología anterior (688/825).
+   · Año 1 en adelante: tarifa aplicada en el período anterior, más actualizada (_punto_partida_tarifa.html). ===== #}
 {% if fuente=='ref688' %}
 {% set metant = emp.metodologia_anterior or '688' %}
+{% if periodo_activo.es_inicio %}
 <h2 class="serv-h">Punto de partida · último costo de referencia (marco {{ metant }})</h2>
 <p class="muted2">Registra, <b>por servicio</b>, la última tarifa o costo de referencia que la empresa venía
 aplicando bajo la <b>metodología anterior</b> (Res. CRA 688 de 2014 o 825 de 2017) y la <b>fecha a la que
@@ -76,7 +80,7 @@ estaban indexados</b>. Es el <b>punto de partida</b> de la transición del perí
 2.1.2.1.1.8): no reemplaza el cálculo de los costos de la nueva metodología, sino que sirve de comparación y
 control. Captura la tarifa (cargo fijo = CMA; cargo por consumo = CMO+CMI+tasas) y, si la tienes, su
 desagregación por componente.</p>
-{% if periodo_activo.es_inicio %}
+
 
 <h3 class="serv-h">Datos de transición {{ metant }} → 1032</h3>
 <p class="muted2">El sistema usa estos datos para derivar el <b>r</b> de la metodología anterior (por el
@@ -148,8 +152,7 @@ resolver el cumplimiento de meta del <b>Fap</b> del CCP.</p>{% endif %}
 </table></div>
 {% else %}<p class="empty">Aún no se ha registrado el punto de partida 688.</p>{% endif %}
 {% else %}
-<p class="hint">Este insumo <b>solo se captura en el período de inicio</b>. En el año tarifario activo
-({{ periodo_activo.etiqueta }}) no aplica.</p>
+{% include '_punto_partida_tarifa.html' %}
 {% endif %}
 {% endif %}
 
