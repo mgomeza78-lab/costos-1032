@@ -722,6 +722,10 @@ def cargar_serie_csv(conn, empresa_id, contenido):
         praw = _col(r, *A_PROY)                    # 0 real · 1 proyectado
         proy = 1 if str(praw).strip().lower() in ("1", "si", "sí", "true", "proyectado", "proy", "x") else 0
         cd = _aps(r)
+        if cd and aps_map and cd not in set(aps_map.values()):
+            # p. ej. la fila de EJEMPLO de la plantilla (APS 41001 de Neiva) cargada por descuido
+            err.append(f"fila {i}: el APS '{cd}' no es de esta empresa (¿fila de ejemplo de la plantilla?)")
+            continue
         try:
             with conn.begin_nested():
                 serie_set(conn, empresa_id, serv, anio, q, cmi, None, mes=mes,
