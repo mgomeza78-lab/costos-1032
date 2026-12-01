@@ -546,6 +546,9 @@ def serie_set(conn, empresa_id, servicio, anio_tarifario, q_m3, cmi_cobrado=None
     if cmi_poir is not None or cmi_bcr is not None or cmi_terrenos is not None:
         cmi_cobrado = (cmi_poir or 0.0) + (cmi_bcr or 0.0) + (cmi_terrenos or 0.0)
     has_ter = "cmi_terrenos" in _serie_cols(conn)
+    if not has_ter and cmi_terrenos is not None:
+        # Sin la columna (migración 057 pendiente) los terrenos no se pierden: van dentro de cmi_bcr.
+        cmi_bcr = (cmi_bcr or 0.0) + cmi_terrenos
     p = {"e": empresa_id, "s": servicio, "cd": (cod_dane or ""), "a": anio_tarifario, "m": int(mes or 0),
          "q": q_m3, "cp": cmi_poir, "cb": cmi_bcr, "c": cmi_cobrado, "cc": cmi_corriente,
          "pr": (1 if proyectado else 0), "g": segmento}
@@ -734,7 +737,8 @@ def _tramo_bcr_por_mes(conn, empresa_id):
         if x["cmi_bcr"] is None:
             continue
         k = (int(x["anio_tarifario"]), int(x["mes"] or 0))
-        vals.setdefault(k, {})[x["servicio"]] = round(float(x["cmi_bcr"]), 6)
+        vb = float(x["cmi_bcr"]) + (float(x["cmi_terrenos"]) if x["cmi_terrenos"] is not None else 0.0)
+        vals.setdefault(k, {})[x["servicio"]] = round(vb, 6)
     out, prev, idx = {}, None, 0
     for k in sorted(vals):
         firma = tuple(sorted(vals[k].items()))
@@ -804,14 +808,21 @@ def ingresos_vp(conn, empresa_id, servicio):
         q = float(s["q_m3"]) if s["q_m3"] is not None else None
         cpoir = float(s["cmi_poir"]) if s["cmi_poir"] is not None else None
         cbcr = float(s["cmi_bcr"]) if s["cmi_bcr"] is not None else None
-        # El cmi_bcr de la serie INCLUYE los terrenos; se separan para la desagregación (el total no cambia).
-        if cpoir is not None or cbcr is not None:
-            cmi = (cpoir or 0.0) + (cbcr or 0.0)
+        cter_s = float(s["cmi_terrenos"]) if s["cmi_terrenos"] is not None else None
+        if cter_s is not None:
+            # La serie trae los terrenos aparte (columna cmi_terrenos): cmi_bcr es SIN terrenos.
+            cmi = (cpoir or 0.0) + (cbcr or 0.0) + cter_s
+            cbcr_neto, cter = cbcr, cter_s
         else:
-            cmi = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
-        ter_rate = ter_de(i, mes)
-        cbcr_neto = (cbcr - ter_rate) if cbcr is not None else None        # BCR₀ sin terrenos
-        cter = ter_rate if (cbcr is not None and ter_rate) else None        # terrenos (solo remuneración)
+            # El cmi_bcr de la serie INCLUYE los terrenos; se separan con el detalle por activo del
+            # tramo vigente (Paso 2) para la desagregación (el total no cambia).
+            if cpoir is not None or cbcr is not None:
+                cmi = (cpoir or 0.0) + (cbcr or 0.0)
+            else:
+                cmi = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
+            ter_rate = ter_de(i, mes)
+            cbcr_neto = (cbcr - ter_rate) if cbcr is not None else None        # BCR₀ sin terrenos
+            cter = ter_rate if (cbcr is not None and ter_rate) else None        # terrenos (solo remuneración)
         ingreso = (cmi * q) if (q is not None and cmi is not None) else None
         i_bcr = (cbcr_neto * q) if (q is not None and cbcr_neto is not None) else None
         i_poir = ((cpoir or 0.0) * q) if (q is not None and cpoir is not None) else None
@@ -1013,13 +1024,20 @@ def cmi_tramos(conn, empresa_id, servicio):
         key = (int(s["anio_tarifario"]), int(s["mes"] or 0))
         cp = float(s["cmi_poir"]) if s["cmi_poir"] is not None else None
         cb = float(s["cmi_bcr"]) if s["cmi_bcr"] is not None else None
-        if cp is not None or cb is not None:
-            tot = (cp or 0.0) + (cb or 0.0)
+        cts = float(s["cmi_terrenos"]) if s["cmi_terrenos"] is not None else None
+        if cts is not None:
+            # Terrenos aparte en la serie: cmi_bcr viene SIN terrenos; el BCR completo es la suma.
+            cb_neto, ct = cb, cts
+            cb = (cb or 0.0) + cts
+            tot = (cp or 0.0) + cb
         else:
-            tot = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
-        ter_rate = ter_de(*key)
-        cb_neto = (cb - ter_rate) if cb is not None else None          # BCR₀ sin terrenos (display)
-        ct = ter_rate if (cb is not None and ter_rate) else None        # terrenos (display)
+            if cp is not None or cb is not None:
+                tot = (cp or 0.0) + (cb or 0.0)
+            else:
+                tot = float(s["cmi_cobrado"]) if s["cmi_cobrado"] is not None else None
+            ter_rate = ter_de(*key)
+            cb_neto = (cb - ter_rate) if cb is not None else None          # BCR₀ sin terrenos (display)
+            ct = ter_rate if (cb is not None and ter_rate) else None        # terrenos (display)
         mm.setdefault(key, {"poir": cp, "bcr": cb, "bcr_neto": cb_neto, "terrenos": ct, "total": tot})
     orden = sorted(mm)
 
