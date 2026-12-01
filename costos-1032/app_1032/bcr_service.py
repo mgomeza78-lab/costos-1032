@@ -560,9 +560,52 @@ def serie_del(conn, empresa_id, servicio, anio_tarifario, mes=None, cod_dane=Non
     conn.execute(text(sql), p)
 
 
+def mes_688_de_calendario(mes_cal, mes_inicio):
+    """Mes del año‑688 (1 = mes de inicio de la 688) a partir del mes calendario.
+    Con inicio en julio: julio → 1, diciembre → 6, enero → 7, junio → 12."""
+    return (int(mes_cal) - int(mes_inicio)) % 12 + 1
+
+
+def convencion_mes(rows, cols, a_anio, a_mes, col):
+    """Decide si la columna de mes del archivo es el mes del año‑688 o el mes CALENDARIO.
+
+    · Columna `mes_calendario`/`mes_cal` → calendario; `mes_688`/`mes_tarifario` → año‑688.
+    · Columna `mes`: es calendario si trae nombres de mes ('julio', 'ene'…), o si dentro de un
+      mismo año‑688 (por servicio y APS) el mes BAJA en el orden del archivo (…, 12, 1, …): eso
+      solo ocurre cuando el año‑688 cruza el fin del año calendario. Si no hay señal, se toma
+      el mes del año‑688 (convención de la plantilla: año 1, mes 1 = primer mes de la 688)."""
+    import ingesta as _ing
+    if cols & {"mes_calendario", "mes_cal"}:
+        return "calendario"
+    if cols & {"mes_688", "mes_tarifario"}:
+        return "688"
+    previo = {}
+    for r in rows:
+        raw = str(col(r, *a_mes) or "").strip()
+        if not raw:
+            continue
+        try:
+            float(raw.replace(",", "."))
+        except ValueError:
+            if _ing._mes_cell(raw):
+                return "calendario"                  # nombre de mes ⇒ calendario
+            continue
+        mes = _ing._mes_cell(raw)
+        anio = _ing._int(col(r, *a_anio))
+        if not mes or not anio:
+            continue
+        k = (str(col(r, "servicio") or "").strip().lower(),
+             str(col(r, "cod_dane", "aps", "municipio", "area", "área") or "").strip(), anio)
+        if k in previo and mes < previo[k]:
+            return "calendario"
+        previo[k] = mes
+    return "688"
+
+
 def cargar_serie_csv(conn, empresa_id, contenido):
     """Cargue masivo de la serie de agua facturada 688, SEPARADA POR APS. Columnas:
-    servicio, cod_dane|aps, anio (1-10), mes (1-12), agua_facturada_m3, y el CMI688
+    servicio, cod_dane|aps, anio (1-10), mes (1-12: mes del año‑688, 1 = mes de inicio; se acepta
+    también el mes calendario, ver `convencion_mes`), agua_facturada_m3, y el CMI688
     en precios dic-2014 por componente: cmi_poir y cmi_bcr (obligatorios; su suma entra
     al VP). Se admite también cmi_cobrado (total dic-2014) y cmi_corriente (opcional,
     corrientes). Tolera mayúsculas, separador coma o ';' y alias. Devuelve (ok, errores)."""
@@ -572,7 +615,7 @@ def cargar_serie_csv(conn, empresa_id, contenido):
         return 0, ["el archivo está vacío o sin encabezado"]
     cols = set(h for h in rows[0].keys() if h)
     A_ANIO = ("anio", "anio_tarifario", "año", "ano", "anio_688", "año_688")
-    A_MES = ("mes", "month")
+    A_MES = ("mes", "month", "mes_688", "mes_tarifario", "mes_calendario", "mes_cal")
     A_Q = ("agua_facturada", "agua_facturada_m3", "q_m3", "q", "m3")
     A_APS = ("cod_dane", "aps", "municipio", "area", "área")
     A_CMIP = ("cmi_poir", "cmipoir", "cmi_poir_dic2014", "poir")
@@ -614,6 +657,15 @@ def cargar_serie_csv(conn, empresa_id, contenido):
         raw = str(raw).strip()
         return aps_map.get(raw) or aps_map.get(raw.lower()) or raw
 
+    # ¿El mes viene como mes del año‑688 (1 = mes de inicio de la 688) o como mes CALENDARIO?
+    fecha_ini = conn.execute(text("SELECT fecha_inicio_688 FROM empresa WHERE id=:e"),
+                             {"e": empresa_id}).scalar()
+    mes_inicio = fecha_ini.month if fecha_ini else None
+    conv = convencion_mes(rows, cols, A_ANIO, A_MES, _col)
+    if conv == "calendario" and not mes_inicio:
+        return 0, ["el archivo trae meses calendario y la empresa no tiene fecha de inicio de la 688: "
+                   "regístrala en «Punto de partida 688» para ubicar cada mes en su año‑688"]
+
     ok, err = 0, []
     for i, r in enumerate(rows, 2):
         serv = _ing._norm_serv(_col(r, "servicio"))
@@ -628,6 +680,8 @@ def cargar_serie_csv(conn, empresa_id, contenido):
         if not mes or not (1 <= mes <= 12):
             err.append(f"fila {i}: mes inválido '{_col(r, *A_MES)}' (debe ser 1–12 o nombre)")
             continue
+        if conv == "calendario":
+            mes = mes_688_de_calendario(mes, mes_inicio)
         q = _ing._num(_col(r, *A_Q))
         cpoir = _ing._num(_col(r, *A_CMIP))       # CMI688 componente POIR (dic-2014)
         cbcr = _ing._num(_col(r, *A_CMIB))        # CMI688 componente BCR₀ (dic-2014)
