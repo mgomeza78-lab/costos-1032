@@ -1561,6 +1561,8 @@ def cargar_balance(request: Request, eid: int, anio: int = Form(...),
                 tf.write(raw); tmp = tf.name
             filas, _hr, _cols = lb.leer_xlsx(tmp)
             _os.unlink(tmp)
+        elif nombre.endswith(".xls") or raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+            filas, _hr, _cols = lb.leer_xls(raw)          # Excel 97-2003 (OLE2)
         else:
             for enc in ("utf-8-sig", "cp1252", "latin-1"):
                 try:
@@ -1622,6 +1624,12 @@ def cargar_balance(request: Request, eid: int, anio: int = Form(...),
         aviso = f"msg=Balance+{anio}+clasificado+por+componente+({n}+subcomponentes)"
     if sin:
         aviso += f";+{len(sin)}+cuentas+sin+clasificar"
+    # Control: la clase 7 (débitos − créditos, sin las 75xx95) debe igualar a la 6360.
+    t7, s6360 = lb.control_clase7(filas)
+    if s6360 is not None:
+        dif = t7 - s6360
+        aviso += (f";+control+clase+7+=+6360+({t7:,.0f})".replace(",", ".") if abs(dif) < 1.0 else
+                  f";+ATENCIÓN:+clase+7+({t7:,.0f})+≠+6360+({s6360:,.0f})".replace(",", "."))
     return RedirectResponse(_dest(next, dflt, aviso), status_code=303)
 
 
