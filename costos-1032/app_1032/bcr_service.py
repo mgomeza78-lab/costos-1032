@@ -1699,54 +1699,90 @@ def cmi_inicio(conn, empresa_id, tipo="bcr", r_emp=None):
     return out
 
 
-def cmi_base_componentes(bcr_ini, poir_ini, comp_det, r_emp):
-    """Desglose del CMI de referencia del período de inicio por COMPONENTE TARIFARIO (Paso 6), a
-    partir de los dicts ya calculados (cmi_inicio 'bcr'/'poir' y compensacion_detalle). Devuelve, por
-    servicio, los componentes CMI_BCR (neto, sin terrenos), CMI_POIR (compensado), CMI terrenos y CMI
-    administrativos —cada uno con cobrado (dic-2025), base compensada (Σ VA₀), CAK, CI y CMI=CI/CCP— y
-    el total (suma de componentes). El CMI_POIR del período de inicio se toma COMPENSADO (solo activos
-    positivos; con ejecución 0 queda en 0 y la sobre-recuperación se arrastra, art. 2.1.2.1.5.2.1.1);
-    el VA₀ firmado (negativo) se guarda en 'raw' para la nota. El CCP es común a los componentes."""
+def cmi_base_componentes(bcr_ini, poir_ini, comp_det, r_emp, conj=None):
+    """Desglose del CMI de referencia del período de inicio por COMPONENTE (Paso 6): CMI_BCR (neto, sin
+    terrenos), CMI_POIR, CMI terrenos, obras por fuera del POIR (VIDIF_688) y CMI administrativos —cada
+    uno con cobrado (dic-2025), base compensada (Σ VA₀c), CAK, CI y CMI = CI/CCP— y el total.
+
+    La base de cada componente sale de la compensación del CONJUNTO (`conj` = compensacion_conjunto,
+    art. 2.1.2.1.5.2.1.1): los VA₀ negativos del POIR no ejecutado se descuentan de los positivos del
+    servicio, así que reducen la base de los activos que los absorben (BCR, VIDIF…) y el CMI_POIR
+    queda con lo ejecutado. Con el modo «arrastrar», la sobre-recuperación del POIR no toca la base y
+    se informa como arrastrada. Sin `conj` (compatibilidad) se usa la compensación por componente."""
     out = {}
     servs = [k for k in bcr_ini.keys() if not str(k).startswith("_")]
     for s in servs:
         b = bcr_ini.get(s) or {}
         p = poir_ini.get(s) or {}
-        ccp = b.get("ccp"); fa0 = b.get("fa0")
+        cj = (conj or {}).get(s) if conj else None
+        if cj and not ((cj.get("por_origen") or {}).get("bcr") or (cj.get("por_origen") or {}).get("poir")):
+            cj = None     # empresa sin soporte en cmi_proyecto (inventario bcr_activo): sin cambio
+        ccp = (cj or {}).get("ccp") or b.get("ccp")
+        fa0 = b.get("fa0")
         terr = b.get("terr") or {"va0": 0.0, "cak": 0.0, "cmi": 0.0, "n": 0}
+        po = (cj or {}).get("por_origen") or {}
 
         def _ref(base, cak, ccp=ccp):
             return ((cak + base * r_emp) / ccp) if (base is not None and cak is not None and ccp) else None
 
+        def _de(origen):
+            g = po.get(origen)
+            return (g["va0d"], g["cak"], g["n"]) if g else (0.0, 0.0, 0)
+
         comps = []
-        # 1) CMI_BCR neto (BCR total − terrenos)
-        if b.get("bcr") is not None and b.get("cak") is not None:
+        # 1) CMI_BCR neto (BCR − terrenos)
+        ntot = b.get("suma_cmi") if b.get("suma_cmi") is not None else (b.get("total01") or 0.0)
+        ncob = ((ntot - terr["cmi"]) * fa0) if (fa0 is not None) else None
+        if cj:
+            nbase, ncak, nn = _de("bcr")
+            comps.append({"key": "bcr", "label": "CMI_BCR", "sub": "infraestructura y gestión ambiental",
+                          "base_lab": "BCR₀", "kind": "bcr", "n": nn, "cobrado": ncob, "base": nbase,
+                          "cak": ncak, "ci": ncak + nbase * r_emp, "ref": _ref(nbase, ncak),
+                          "descuento": (po.get("bcr") or {}).get("descuento", 0.0)})
+        elif b.get("bcr") is not None and b.get("cak") is not None:
             nbase = b["bcr"] - terr["va0"]; ncak = b["cak"] - terr["cak"]
-            ntot = b.get("suma_cmi") if b.get("suma_cmi") is not None else (b.get("total01") or 0.0)
-            ncob = ((ntot - terr["cmi"]) * fa0) if (fa0 is not None) else None
             comps.append({"key": "bcr", "label": "CMI_BCR", "sub": "infraestructura y gestión ambiental",
                           "base_lab": "BCR₀", "kind": "bcr", "n": b.get("n_pos"),
                           "cobrado": ncob, "base": nbase, "cak": ncak,
                           "ci": (ncak + nbase * r_emp), "ref": _ref(nbase, ncak)})
-        # 2) CMI_POIR (compensado → 0 con ejecución 0)
+        # 2) CMI_POIR
         pcob = ((p.get("total01") or 0.0) * fa0) if (fa0 is not None) else None
-        comps.append({"key": "poir", "label": "CMI_POIR", "sub": "plan de obras 688",
-                      "base_lab": "VI_POIR₀", "kind": "poir", "n": p.get("n"),
-                      "cobrado": pcob, "base": p.get("bcr"), "cak": p.get("cak"), "ci": p.get("ci"),
-                      "ref": p.get("cmi_bcr_ci"), "raw": p.get("base_sg")})
+        if cj:
+            pbase, pcak, pn = _de("poir")
+            g = po.get("poir") or {}
+            comps.append({"key": "poir", "label": "CMI_POIR", "sub": "plan de obras 688 (ejecutado)",
+                          "base_lab": "VI_POIR₀", "kind": "poir", "n": pn, "cobrado": pcob,
+                          "base": pbase, "cak": pcak, "ci": pcak + pbase * r_emp, "ref": _ref(pbase, pcak),
+                          "raw": (g.get("va0") if g else None), "neg": g.get("neg", 0.0),
+                          "modo": cj.get("modo"), "arrastrado": cj.get("arrastrado", 0.0)})
+        else:
+            comps.append({"key": "poir", "label": "CMI_POIR", "sub": "plan de obras 688",
+                          "base_lab": "VI_POIR₀", "kind": "poir", "n": p.get("n"),
+                          "cobrado": pcob, "base": p.get("bcr"), "cak": p.get("cak"), "ci": p.get("ci"),
+                          "ref": p.get("cmi_bcr_ci"), "raw": p.get("base_sg")})
         # 3) CMI terrenos
-        if terr["n"]:
+        if terr["n"] or (cj and po.get("terreno")):
+            tbase, tcak, tn = _de("terreno") if cj else (terr["va0"], terr["cak"], terr["n"])
             comps.append({"key": "terr", "label": "CMI terrenos", "sub": "remuneración del suelo (no se deprecia)",
-                          "base_lab": "VA₀ terrenos", "kind": "bcr", "n": terr["n"],
+                          "base_lab": "VA₀ terrenos", "kind": "bcr", "n": tn,
                           "cobrado": ((terr["cmi"] * fa0) if (fa0 is not None) else None),
-                          "base": terr["va0"], "cak": terr["cak"],
-                          "ci": (terr["cak"] + terr["va0"] * r_emp), "ref": _ref(terr["va0"], terr["cak"])})
-        # 4) CMI administrativos (componente 3 de la compensación)
-        c3 = ((comp_det.get(s, {}) or {}).get("componentes", {}) or {}).get(3)
-        if c3 and c3.get("n_pos"):
-            abase = c3.get("bcr") or 0.0; acak = c3.get("cak") or 0.0
+                          "base": tbase, "cak": tcak, "ci": (tcak + tbase * r_emp), "ref": _ref(tbase, tcak)})
+        # 4) Obras por fuera del POIR (VIDIF_688)
+        if cj and po.get("vidif"):
+            vbase, vcak, vn = _de("vidif")
+            comps.append({"key": "vidif", "label": "CMI obras por fuera del POIR", "sub": "VIDIF_688 (art. 2.1.2.1.3.5.6)",
+                          "base_lab": "VA₀ VIDIF", "kind": "bcr", "n": vn, "cobrado": None,
+                          "base": vbase, "cak": vcak, "ci": vcak + vbase * r_emp, "ref": _ref(vbase, vcak),
+                          "descuento": po["vidif"].get("descuento", 0.0)})
+        # 5) CMI administrativos (VI_AO)
+        if cj:
+            abase, acak, an = _de("admin")
+        else:
+            c3 = ((comp_det.get(s, {}) or {}).get("componentes", {}) or {}).get(3)
+            abase, acak, an = ((c3.get("bcr") or 0.0), (c3.get("cak") or 0.0), c3.get("n_pos")) if (c3 and c3.get("n_pos")) else (0.0, 0.0, 0)
+        if an:
             comps.append({"key": "admin", "label": "CMI administrativos", "sub": "activos administrativos y operativos",
-                          "base_lab": "VA₀ admin.", "kind": "bcr", "n": c3.get("n_pos"),
+                          "base_lab": "VA₀ admin.", "kind": "bcr", "n": an,
                           "cobrado": None, "base": abase, "cak": acak,
                           "ci": (acak + abase * r_emp), "ref": _ref(abase, acak)})
         else:
@@ -1758,7 +1794,8 @@ def cmi_base_componentes(bcr_ini, poir_ini, comp_det, r_emp):
         out[s] = {"ccp": ccp, "fa0": fa0, "r": r_emp, "comps": comps,
                   "total_cob": tcob, "total_ref": tref,
                   "total_var": (((tref - tcob) / tcob * 100) if tcob else None),
-                  "r688": b.get("r688"), "t": b.get("t"), "seg688": b.get("seg688")}
+                  "r688": b.get("r688"), "t": b.get("t"), "seg688": b.get("seg688"),
+                  "conj": cj}
     return out
 
 
@@ -1876,31 +1913,233 @@ def bcr0_inicio(conn, empresa_id, r_emp=None):
     return cmi_inicio(conn, empresa_id, "bcr", r_emp)
 
 
-def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
-    """CMI del período de inicio sobre la BCR₀ POOL ÚNICA por servicio (interpretación amplia del
-    art. 2.1.2.1.5.2.1.1, como en Las Ceibas), recalculado sobre la base ya compensada
-    (art. 2.1.2.1.3.5.3 par. 1 → la BCR del año i-1 es la BCR₀; art. 2.1.2.1.3.5.4 → BCR₀ = Σ VA₀
-    compensado).
+# ---------------- Compensación de la base sobre el conjunto (art. 2.1.2.1.5.2.1.1) ----------------
+CORTE_688 = date(2026, 6, 30)        # corte de la 688: TO y entrada en operación al 30-jun-2026
+MODOS_COMPENSACION = {
+    "conjunto": "Art. 2.1.2.1.5.2.1.1: los VA₀ negativos (POIR incluido) se descuentan de los positivos "
+                "del mismo servicio (BCR + POIR + obras por fuera del POIR + VI_AO)",
+    "arrastrar": "Lectura alternativa: la sobre-recuperación del POIR no toca la BCR₀ y se arrastra "
+                 "para compensar el POIR futuro",
+}
 
-    A diferencia de `cmi_inicio` (que compensa SOLO dentro de cada componente y reporta el CMI
-    cobrado fijo), aquí se reúnen en una sola base por servicio los activos heredados
-    (cmi_proyecto tipo='bcr', último tramo) y el POIR 688 (tipo='poir', último tramo). Los proyectos
-    del POIR 688 planeados pero NO ejecutados entran con VA₀<0 (sobre-recuperación: VIA688=0 → VPR₀<0).
-    Los VA₀ negativos se descuentan contra TODOS los activos positivos del servicio por orden de menor
-    PRR primero y, a igual PRR, mayor VPR pendiente; el remanente no absorbido no se incluye en el CMI
-    (último inciso del art., se compensa con nuevos activos). El CMI que se cobra en el período de
-    inicio es solo el CMI_BCR así recalculado (el CMI_POIR de la 1032 arranca en 2027):
 
-        CMI = ( r·BCR₀ + Σ VA₀d/PRR ) / CCP        [$/m³, pesos de dic. del año i-1]
+def anios_entre(d0, d1):
+    """Años (días/365) entre dos fechas; la convención de la hoja BCR0_POIR_1032."""
+    return (d1 - d0).days / 365.0
 
-    Devuelve, por servicio, el CMI recalculado y la traza de la compensación (base, CAK, descuento,
-    remanente sin absorber, nº de positivos/negativos y el CMI cobrado pool = Σ CMI·fa0 de referencia).
-    Una sola fuente de verdad para la comparación y para la página «Costo de referencia»."""
+
+def prr_por_operacion(pr, fecha_op, corte=CORTE_688):
+    """PRR₀ = PR − TO al 30-jun-2026 (par. 2 del art. 2.1.2.1.3.5.12), al entero mayor y mínimo 1.
+    Sin fecha de operación (activo no ejecutado) se devuelve PR como referencia."""
+    if pr is None:
+        return None
+    if not fecha_op:
+        return float(pr)
+    to = max(anios_entre(fecha_op, corte), 0.0)
+    return float(max(math.ceil(float(pr) - to - 1e-9), 1))
+
+
+def _hay_058(conn):
+    """¿Está aplicada la migración 058? (evita abortar la transacción si falta la columna)."""
+    return bool(conn.execute(text(
+        "SELECT 1 FROM information_schema.columns WHERE table_name='empresa' "
+        "AND column_name='compensacion_poir688'")).scalar())
+
+
+def modo_compensacion(conn, empresa_id):
+    m = None
+    if _hay_058(conn):
+        m = conn.execute(text("SELECT compensacion_poir688 FROM empresa WHERE id=:e"),
+                         {"e": empresa_id}).scalar()
+    return m if m in MODOS_COMPENSACION else "conjunto"
+
+
+def set_modo_compensacion(conn, empresa_id, modo, incluir_por_confirmar=None):
+    if modo not in MODOS_COMPENSACION:
+        return False, "modo de compensación inválido"
+    conn.execute(text("UPDATE empresa SET compensacion_poir688=:m WHERE id=:e"),
+                 {"m": modo, "e": empresa_id})
+    if incluir_por_confirmar is not None:
+        conn.execute(text("UPDATE empresa SET vidif_incluir_por_confirmar=:v WHERE id=:e"),
+                     {"v": bool(incluir_por_confirmar), "e": empresa_id})
+    return True, None
+
+
+def compensar(pos, neg_total):
+    """Reparte `neg_total` (Σ|VA₀<0|) sobre los positivos `pos` (lista de dicts con va0, prr) por
+    orden de menor PRR₀ y, a igual PRR₀, mayor valor (art. 2.1.2.1.5.2.1.1). Escribe en cada activo
+    orden, descuento, va0d y desaparece. Devuelve el remanente sin absorber."""
+    neg = neg_total
+    orden = 0
+    for a in sorted(pos, key=lambda x: ((x["prr"] if x["prr"] is not None else 1e9), -x["va0"])):
+        orden += 1
+        a["orden"] = orden
+        take = min(a["va0"], neg) if neg > 0 else 0.0
+        a["descuento"] = take
+        a["va0d"] = a["va0"] - take
+        a["desaparece"] = (a["va0"] > 0 and a["va0d"] <= 1e-6)
+        neg -= take
+    return max(neg, 0.0)
+
+
+def vidif_lista(conn, empresa_id):
+    if not _hay_058(conn):
+        return []
+    return conn.execute(text(
+        "SELECT * FROM bcr_vidif WHERE empresa_id=:e ORDER BY servicio, id_obra"),
+        {"e": empresa_id}).mappings().all()
+
+
+def vidif_calculo(conn, empresa_id):
+    """VIDIF_688 por obra (art. 2.1.2.1.3.5.6): obras en operación al 30-jun-2026, no incluidas en el
+    POIR, con contribución a las metas del art. 9 de la Res. 688 (mod. Res. 798/2017).
+    VA₀ = costo × IPC dic-2025 / IPC del mes de operación (sin descuento de ingreso ni r688);
+    PRR₀ = PR − TO. Devuelve {servicio: {"obras": [...], "va0": Σ, "n": n incluidas}}."""
+    incl_pc = bool(_hay_058(conn) and conn.execute(text(
+        "SELECT vidif_incluir_por_confirmar FROM empresa WHERE id=:e"), {"e": empresa_id}).scalar())
+    out = {"_incluir_por_confirmar": incl_pc}
+    for r in vidif_lista(conn, empresa_id):
+        s = r["servicio"]
+        d = out.setdefault(s, {"obras": [], "va0": 0.0, "n": 0, "cak": 0.0})
+        fo = r["fecha_operacion"]
+        fa, ym = _fa_ao(conn, fo.strftime("%Y-%m") if fo else None)
+        motivo = None
+        if not r["en_operacion"]:
+            motivo = "no está en operación"
+        elif not fo:
+            motivo = "sin fecha de entrada en operación"
+        elif fo > CORTE_688:
+            motivo = "entró en operación después del 30-jun-2026"
+        elif r["contribuyo_metas"] == "NO":
+            motivo = "no contribuyó a las metas (art. 9 Res. 688)"
+        elif r["contribuyo_metas"] == "POR CONFIRMAR" and not incl_pc:
+            motivo = "contribución a metas por confirmar (excluida por parámetro)"
+        elif r["costo"] is None:
+            motivo = "sin costo"
+        elif r["pr"] is None:
+            motivo = "sin PR (tabla del art. 2.1.2.1.3.5.13)"
+        elif fa is None:
+            motivo = "falta el IPC del mes de operación"
+        va0 = (float(r["costo"]) * fa) if (fa is not None and r["costo"] is not None) else None
+        prr = prr_por_operacion(r["pr"], fo) if (r["pr"] is not None and fo) else None
+        o = {"id": r["id_obra"], "nombre": r["descripcion"], "contrato": r["contrato"],
+             "tipo_activo": r["tipo_activo"], "pr": r["pr"], "fecha": fo, "costo": r["costo"],
+             "fa": fa, "va0": va0, "prr": prr, "contribuyo": r["contribuyo_metas"],
+             "en_operacion": r["en_operacion"], "observacion": r["observacion"],
+             "incluida": motivo is None, "motivo": motivo,
+             "to": (anios_entre(fo, CORTE_688) if fo else None)}
+        d["obras"].append(o)
+        if motivo is None:
+            d["va0"] += va0
+            d["n"] += 1
+            d["cak"] += va0 / prr if prr else 0.0
+    return out
+
+
+_A_VIDIF = {
+    "id_obra": ("id_obra", "id", "id_activo", "codigo", "obra"),
+    "servicio": ("servicio", "serv"),
+    "contrato": ("contrato", "no_contrato", "numero_contrato"),
+    "descripcion": ("descripcion", "descripción", "nombre", "obra_descripcion"),
+    "tipo_activo": ("tipo_activo", "tipo", "tipo_de_activo"),
+    "pr": ("pr", "plazo_recuperacion", "plazo_de_recuperacion", "pr_anios", "vida_util"),
+    "fecha_operacion": ("fecha_operacion", "fecha_entrada_operacion", "fecha_de_entrada_en_operacion",
+                        "fecha_operación", "fecha"),
+    "costo": ("costo", "costo_operacion", "valor", "costo_anio_operacion"),
+    "en_operacion": ("en_operacion", "en_operación", "operacion", "en_operacion_30jun2026"),
+    "contribuyo_metas": ("contribuyo_metas", "contribuyó_a_metas", "contribuyo_a_metas", "contribucion_metas",
+                         "contribuyo"),
+    "observacion": ("observacion", "observación", "observaciones"),
+}
+
+
+def _si_no(v):
+    t = str(v or "").strip().upper().replace("Í", "I")
+    if t in ("SI", "S", "1", "TRUE", "VERDADERO", "X"):
+        return "SI"
+    if t in ("NO", "N", "0", "FALSE", "FALSO"):
+        return "NO"
+    return "POR CONFIRMAR"
+
+
+def vidif_cargar(conn, empresa_id, contenido, usuario_id=None):
+    """Carga la plantilla de obras por fuera del POIR (VIDIF_688). Reemplaza lo cargado."""
+    import ingesta as _ing
+    rows = _ing._rows(contenido)
+    if not rows:
+        return 0, ["el archivo está vacío o sin encabezado"]
+    cols = set(h for h in rows[0].keys() if h)
+    faltan = [c for c in ("id_obra", "servicio", "fecha_operacion", "costo") if not (cols & set(_A_VIDIF[c]))]
+    if faltan:
+        return 0, ["faltan columnas obligatorias: " + ", ".join(faltan)]
+
+    def _col(r, k):
+        for n in _A_VIDIF[k]:
+            if n in r and str(r.get(n) or "").strip() != "":
+                return r.get(n)
+        return None
+
+    conn.execute(text("DELETE FROM bcr_vidif WHERE empresa_id=:e"), {"e": empresa_id})
+    ok, err = 0, []
+    for i, r in enumerate(rows, 2):
+        idv = _col(r, "id_obra")
+        serv = _ing._norm_serv(_col(r, "servicio"))
+        if not idv:
+            err.append(f"fila {i}: falta id_obra"); continue
+        if serv not in ("acueducto", "alcantarillado"):
+            err.append(f"fila {i}: servicio inválido '{_col(r, 'servicio')}'"); continue
+        fo = _parse_fecha(_col(r, "fecha_operacion"))
+        if fo is None:
+            err.append(f"fila {i}: fecha de entrada en operación inválida"); continue
+        eo = _col(r, "en_operacion")
+        try:
+            with conn.begin_nested():
+                conn.execute(text(
+                    "INSERT INTO bcr_vidif(empresa_id,id_obra,servicio,contrato,descripcion,tipo_activo,pr,"
+                    "fecha_operacion,costo,en_operacion,contribuyo_metas,observacion,cargado_por) "
+                    "VALUES (:e,:id,:s,:c,:d,:t,:pr,:f,:v,:eo,:cm,:ob,:u)"),
+                    {"e": empresa_id, "id": str(idv).strip(), "s": serv,
+                     "c": (str(_col(r, "contrato")).strip() if _col(r, "contrato") else None),
+                     "d": (str(_col(r, "descripcion")).strip() if _col(r, "descripcion") else None),
+                     "t": (str(_col(r, "tipo_activo")).strip() if _col(r, "tipo_activo") else None),
+                     "pr": _ing._num(_col(r, "pr")), "f": fo, "v": _ing._num(_col(r, "costo")),
+                     "eo": (eo is None or _si_no(eo) == "SI"),
+                     "cm": _si_no(_col(r, "contribuyo_metas")),
+                     "ob": (str(_col(r, "observacion")).strip()[:400] if _col(r, "observacion") else None),
+                     "u": usuario_id})
+            ok += 1
+        except Exception as ex:
+            err.append(f"fila {i}: {type(ex).__name__}")
+    return ok, err
+
+
+def plantilla_vidif_csv():
+    return ("id_obra,servicio,contrato,descripcion,tipo_activo,pr,fecha_operacion,costo,en_operacion,"
+            "contribuyo_metas,observacion\n"
+            "VIDIF-01,acueducto,CTO-000-2019,Descripción de la obra,Tubería,40,2019-08-15,1000000000,SI,"
+            "POR CONFIRMAR,Soporte: acta de recibo\n")
+
+
+def compensacion_conjunto(conn, empresa_id, r_emp=None, modo=None):
+    """BCR₀ del período de inicio compensada sobre el CONJUNTO de activos de cada servicio
+    (art. 2.1.2.1.5.2.1.1): BCR heredada de la 688 + POIR de la 688 + obras por fuera del POIR
+    (VIDIF_688, art. 2.1.2.1.3.5.6) + activos administrativos y operativos (VI_AO). Los VA₀
+    negativos —típicamente el POIR cobrado y no ejecutado— se descuentan de los positivos del mismo
+    servicio por menor PRR₀ y, a igual PRR₀, por mayor valor. Los terrenos NO absorben descuento
+    (entran por valor × fa₀). Lo que queda alimenta CI = Σ VA₀c/PRR₀ + r·BCR₀ y CMI = CI/CCP.
+
+    Con modo='arrastrar' (parámetro de la empresa) los negativos del POIR no se descuentan de la base:
+    se reportan como sobre-recuperación arrastrada al POIR futuro.
+
+    Una sola fuente de verdad para el Paso 6, la compensación de la base, la comparación y el
+    «Costo de referencia». Por servicio devuelve los activos (origen, VA₀, PRR₀, descuento, VA₀c),
+    los totales por origen y BCR₀, CAK, CI, CMI."""
     emp_row = conn.execute(text(
         "SELECT r, suscriptores_seg, fecha_inicio_688, fecha_inicio_1032 FROM empresa WHERE id=:e"),
         {"e": empresa_id}).mappings().first()
     if r_emp is None:
         r_emp = float(emp_row["r"]) if (emp_row and emp_row["r"] is not None) else 0.0
+    modo = modo or modo_compensacion(conn, empresa_id)
     seg688 = segmento_688(emp_row["suscriptores_seg"]) if emp_row else None
     r688_auto = r688_de_segmento(seg688)
     i14, i25 = ipc_dic(conn, 2014), ipc_dic(conn, 2025)
@@ -1909,7 +2148,6 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
     fecha_1032 = emp_row["fecha_inicio_1032"] if emp_row else None
     ps = params(conn, empresa_id)
     servs = _servicios_empresa(conn, empresa_id)
-    # Último tramo cargado de cada componente (bcr/poir); robustez: máx(tramo) en cmi_proyecto.
     tramos_all = cmi_tramos_componente(conn, empresa_id)
     tr_by_tipo = {}
     for tipo in ("bcr", "poir"):
@@ -1920,6 +2158,8 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
             mx = conn.execute(text("SELECT max(tramo) FROM cmi_proyecto WHERE empresa_id=:e AND tipo=:t"),
                               {"e": empresa_id, "t": tipo}).scalar()
             tr_by_tipo[tipo] = int(mx) if mx is not None else None
+    vidif = vidif_calculo(conn, empresa_id)
+    admin = [a for a in lista(conn, empresa_id) if a["componente"] == 3]
     out = {}
     for s in servs:
         p = ps.get(s)
@@ -1928,66 +2168,111 @@ def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
         t = _t_anios(fecha_inicio, fecha_1032) if fecha_inicio else None
         fa0 = _fa0(p) if (p and p["ipc_dic_2014"] and p["ipc_dic_2025"]) else fa0_auto
         ccp = float(p["ccp_2025"]) if (p and p["ccp_2025"] is not None) else ccp_desde_consumos(conn, empresa_id, s)
-        pos, neg, cobrado = [], 0.0, 0.0      # pos: {va0, prr, tipo, id}; neg: Σ|VA₀<0|
-        n_pos = n_neg = 0
-        vpq = _vp_q(conn, empresa_id, s, r688)   # VP(Q): el ingreso lo calcula el sistema (cmi × VP(Q))
-        por_tipo = {"bcr": {"n": 0, "va0": 0.0, "neg": 0.0}, "poir": {"n": 0, "va0": 0.0, "neg": 0.0}}
+        items, cobrado = [], 0.0
         for tipo in ("bcr", "poir"):
             tr = tr_by_tipo.get(tipo)
             if tr is None:
                 continue
             rows = conn.execute(text(
                 "SELECT id_activo, nombre, cmi, vpr0, valor_via688, vp_cmi_q, prr, vida_util FROM cmi_proyecto "
-                "WHERE empresa_id=:e AND tipo=:t AND tramo=:tr AND servicio=:s"),
+                "WHERE empresa_id=:e AND tipo=:t AND tramo=:tr AND servicio=:s ORDER BY id_activo"),
                 {"e": empresa_id, "t": tipo, "tr": tr, "s": s}).mappings().all()
-            vpq_t = _vp_por_cmi(conn, empresa_id, s, r688, tipo, rows)   # ingreso real de todos los tramos
+            vpq_t = _vp_por_cmi(conn, empresa_id, s, r688, tipo, rows)
             for rr in rows:
                 if rr["cmi"] is not None:
                     cobrado += float(rr["cmi"])
                 via = float(rr["valor_via688"]) if rr["valor_via688"] is not None else None
                 cmi_a = float(rr["cmi"]) if rr["cmi"] is not None else None
                 es_terr = "TERRENO" in (str(rr["nombre"]) if rr["nombre"] else "").upper()
-                # Ingreso recuperado vía CMI = cmi × VP(Q) (lo calcula el sistema); terrenos no se descuentan.
-                vp = 0.0 if es_terr else ((cmi_a * vpq_t) if cmi_a is not None else 0.0)
-                vpr0 = (via - vp) if via is not None else None   # VPR₀ = VIA − VP(CMI×Q), dic-2014
+                if es_terr:
+                    vp = 0.0                                   # terrenos: solo se remuneraban
+                elif tipo == "poir" and rr["vp_cmi_q"] is not None:
+                    vp = float(rr["vp_cmi_q"])                 # ingreso con el CMI_POIR PLANEADO
+                else:
+                    vp = (cmi_a * vpq_t) if cmi_a is not None else 0.0
+                vpr0 = (via - vp) if via is not None else None
                 if vpr0 is None or fa0 is None:
                     continue
-                va0 = va0_de_vpr0(vpr0, r688, t, fa0, es_terr)   # × (1+r688)^t salvo terrenos
+                va0 = va0_de_vpr0(vpr0, r688, t, fa0, es_terr)
                 if va0 is None:
                     continue
-                # PRR del POIR no se persiste en cmi_proyecto → respaldo con la vida útil.
                 prr = float(rr["prr"]) if rr["prr"] is not None else (
                     float(rr["vida_util"]) if rr["vida_util"] is not None else None)
-                por_tipo[tipo]["n"] += 1
-                por_tipo[tipo]["va0"] += va0
-                if va0 >= 0:
-                    pos.append({"va0": va0, "prr": prr, "tipo": tipo, "id": rr["id_activo"]})
-                    n_pos += 1
-                else:
-                    neg += -va0
-                    n_neg += 1
-                    por_tipo[tipo]["neg"] += -va0
-        # Compensación (art. 2.1.2.1.5.2.1.1): menor PRR primero; a igual PRR, mayor VPR pendiente.
-        negtot = neg
-        for a in sorted(pos, key=lambda x: ((x["prr"] if x["prr"] is not None else 1e9), -x["va0"])):
-            if negtot <= 0:
-                a["va0d"] = a["va0"]
-                continue
-            take = min(a["va0"], negtot)
-            a["va0d"] = a["va0"] - take
-            negtot -= take
-        bcr0 = sum(a["va0d"] for a in pos)
-        cak = sum((a["va0d"] / a["prr"]) for a in pos if a["prr"] and a["prr"] > 0)
+                origen = "terreno" if es_terr else tipo
+                items.append({"id": rr["id_activo"], "nombre": rr["nombre"], "origen": origen,
+                              "via688": via, "vp": vp, "vpr0": vpr0, "va0": va0, "prr": prr, "ca": None})
+        # Empresas sin soporte en cmi_proyecto (inventario en bcr_activo: Las Ceibas, ESSMAR, amb) no
+        # usan este cálculo; no se les agregan VIDIF ni VI_AO para no alterar su resultado.
+        con_soporte = bool(items)
+        for o in ((vidif.get(s) or {}).get("obras", []) if con_soporte else []):
+            if o["incluida"]:
+                items.append({"id": o["id"], "nombre": o["nombre"], "origen": "vidif", "via688": None,
+                              "vp": None, "vpr0": None, "va0": o["va0"], "prr": o["prr"], "ca": None})
+        for a in (admin if con_soporte else []):
+            if a["servicio"] == s and a["va0"] is not None:
+                items.append({"id": a["codigo"] or a["id"], "nombre": a["nombre"], "origen": "admin",
+                              "via688": None, "vp": None, "vpr0": None, "va0": float(a["va0"]),
+                              "prr": (float(a["plazo_remanente"]) if a["plazo_remanente"] is not None else None),
+                              "ca": (float(a["cuota_anual"]) if a["cuota_anual"] is not None else None)})
+        pos = [x for x in items if x["va0"] >= 0 and x["origen"] != "terreno"]
+        terr = [x for x in items if x["origen"] == "terreno"]
+        negs = [x for x in items if x["va0"] < 0 and x["origen"] != "terreno"]
+        arrastre = [x for x in negs if modo == "arrastrar" and x["origen"] == "poir"]
+        a_comp = [x for x in negs if x not in arrastre]
+        neg_total = sum(-x["va0"] for x in a_comp)
+        sin_abs = compensar(pos, neg_total)
+        for x in terr:                                    # terrenos: sin descuento, valor × fa₀
+            x["orden"] = None; x["descuento"] = 0.0; x["va0d"] = max(x["va0"], 0.0); x["desaparece"] = False
+        for x in negs:
+            x["orden"] = None; x["descuento"] = 0.0; x["va0d"] = 0.0; x["desaparece"] = False
+            x["arrastrado"] = x in arrastre
+
+        def _cak(x):
+            if x["ca"] is not None and x["descuento"] == 0:
+                return x["ca"]
+            return (x["va0d"] / x["prr"]) if (x["prr"] and x["prr"] > 0) else 0.0
+        for x in items:
+            x["cak"] = _cak(x) if x["va0"] >= 0 else 0.0
+        en_base = pos + terr
+        bcr0 = sum(x["va0d"] for x in en_base)
+        cak = sum(x["cak"] for x in en_base)
         ci = cak + bcr0 * r_emp
-        cmi = (ci / ccp) if (ccp and ci is not None) else None
-        out[s] = {"cmi": cmi, "bcr0": bcr0, "cak": cak, "ci": ci, "ccp": ccp,
-                  "descuento": neg, "sin_absorber": max(0.0, negtot),
-                  "n_pos": n_pos, "n_neg": n_neg, "por_tipo": por_tipo,
-                  "cmi_cobrado_pool": (cobrado * fa0) if fa0 else None, "cobrado_dic2014": cobrado,
-                  "r": r_emp, "fa0": fa0, "t": t, "r688": r688, "seg688": seg688}
+        cmi = (ci / ccp) if ccp else None
+        por_origen = {}
+        for x in items:
+            g = por_origen.setdefault(x["origen"], {"n": 0, "n_pos": 0, "n_neg": 0, "va0": 0.0, "pos": 0.0,
+                                                    "neg": 0.0, "descuento": 0.0, "va0d": 0.0, "cak": 0.0})
+            g["n"] += 1
+            g["va0"] += x["va0"]
+            if x["va0"] >= 0:
+                g["n_pos"] += 1; g["pos"] += x["va0"]
+            else:
+                g["n_neg"] += 1; g["neg"] += -x["va0"]
+            g["descuento"] += x["descuento"]
+            g["va0d"] += x["va0d"]
+            g["cak"] += x["cak"]
+        out[s] = {"modo": modo, "activos": items, "por_origen": por_origen,
+                  "bcr0": bcr0, "cak": cak, "ci": ci, "cmi": cmi, "ccp": ccp,
+                  "descuento": neg_total, "sin_absorber": sin_abs,
+                  "arrastrado": sum(-x["va0"] for x in arrastre),
+                  "n_pos": len(pos) + len(terr), "n_neg": len(negs),
+                  "n_desaparecen": sum(1 for x in pos if x["desaparece"]),
+                  "cobrado_dic2014": cobrado, "cmi_cobrado_pool": (cobrado * fa0) if fa0 else None,
+                  "r": r_emp, "fa0": fa0, "t": t, "r688": r688, "seg688": seg688,
+                  # compatibilidad con la salida anterior de cmi_bcr0_pool
+                  "por_tipo": {k: {"n": v["n"], "va0": v["va0"], "neg": v["neg"]}
+                               for k, v in por_origen.items()}}
     out["_r"] = r_emp
     out["_seg688"] = seg688
+    out["_modo"] = modo
     return out
+
+
+def cmi_bcr0_pool(conn, empresa_id, r_emp=None):
+    """CMI del período de inicio sobre la BCR₀ compensada del conjunto (ver compensacion_conjunto):
+        CMI = ( r·BCR₀ + Σ VA₀c/PRR₀ ) / CCP        [$/m³, pesos de dic. del año i-1]
+    Conserva las claves que consumen la comparación y el «Costo de referencia»."""
+    return compensacion_conjunto(conn, empresa_id, r_emp)
 
 
 def cmi_proyecto_detalle(conn, empresa_id, tipo):
@@ -2201,9 +2486,16 @@ def poir_registro_computar(conn, empresa_id):
     tr_ini = tramos_all[0] if tramos_all else 1
     cmi_plan = {(s2, i): cmi_tr[(s2, i, t)] for (s2, i, t) in cmi_tr if t == tr_ini}   # tramo inicial → universo
     filas, anual, resumen = [], {}, {}
+    vu_plan = {}
+    for r in conn.execute(text(
+            "SELECT servicio, id_activo, max(vida_util) vu FROM poir_plan WHERE empresa_id=:e "
+            "GROUP BY servicio, id_activo"), {"e": empresa_id}).mappings().all():
+        if r["vu"] is not None:
+            vu_plan[((r["servicio"] or "").strip().lower(), str(r["id_activo"]).strip())] = float(r["vu"])
     for s in servs:
         p = ps.get(s)
         r688 = float(p["r688"]) if (p and p["r688"] is not None) else r688_auto
+        fecha_ini_s = (p["fecha_inicio_688"] if (p and p["fecha_inicio_688"]) else fecha_auto)
         # Serie mensual agregada por (año, mes): Q total y CMI_POIR (del tramo vigente ese mes).
         meses = {}
         for x in serie_list(conn, empresa_id, s):
@@ -2237,17 +2529,33 @@ def poir_registro_computar(conn, empresa_id):
             d = reg.get((s, idv))
             # VIA688ⱼ = Σ valorₖ/(1+r688)^k con k = ÍNDICE tarifario del año de ejecución (ancla dic-2014,
             # misma convención que el VP del ingreso: el año 1 se descuenta ^1). Igual que la hoja «POIR».
-            via = (sum(d["anios"].get(k, 0.0) / ((1 + r688) ** k) for k in range(1, 16))
-                   if (d and r688 is not None) else 0.0)
+            # Con fecha de entrada en operación (num. iii del art. 2.1.2.1.3.5.5): VIA688ⱼ = VP al
+            # inicio de la 688 (1-jul-2016) del valor ejecutado, descontado desde su entrada en
+            # operación (años = días/365). Lo que no entró en operación al 30-jun-2026 vale cero.
+            fop = (d["fecha"] if d else None)
+            if d and fop and fecha_ini_s and r688 is not None:
+                ejec_j = sum(d["anios"].values())
+                via = (ejec_j / ((1 + r688) ** max(anios_entre(fecha_ini_s, fop), 0.0))
+                       if fop <= CORTE_688 else 0.0)
+            else:
+                via = (sum(d["anios"].get(k, 0.0) / ((1 + r688) ** k) for k in range(1, 16))
+                       if (d and r688 is not None) else 0.0)
             # VP(CMI×Q)ⱼ = Σ_tramo CMIⱼ,tramo · VPD_tramo (cada tramo aporta solo sus meses vigentes).
             vp = (sum(cmi_tr.get((s, idv, tr), 0.0) * vp_seg for tr, vp_seg in vpd_seg.items())
                   if r688 is not None else None)
             vpr0 = (via - (vp or 0.0)) if r688 is not None else None   # dic-2014, SIN capitalizar
             # N = índice tarifario del activo (año de ejecución más temprano) → PRR = MÁX(VU−(11−N), 1).
             n_idx = (min(d["anios"].keys()) if (d and d["anios"]) else None)
-            vu_j = (d["vu"] if d else None)
-            prr_j = (max(math.ceil(vu_j - (11 - n_idx)), 1) if (vu_j is not None and n_idx is not None) else None)
+            vu_j = (d["vu"] if (d and d["vu"] is not None) else vu_plan.get((s, idv)))
+            ejecutado_j = sum(d["anios"].values()) if d else 0.0
+            if ejecutado_j > 0 and fop and fop <= CORTE_688:
+                prr_j = prr_por_operacion(vu_j, fop)          # PR − TO al 30-jun-2026 (par. 2, .5.12)
+            elif ejecutado_j > 0 and vu_j is not None and n_idx is not None and not fop:
+                prr_j = max(math.ceil(vu_j - (11 - n_idx)), 1)
+            else:
+                prr_j = vu_j                                   # sin ejecución: vida útil (referencia)
             act.append({"id": idv, "via": via, "vp": vp, "vpr0": vpr0, "prr": prr_j,
+                        "ejecutado": ejecutado_j,
                         "anio_op": (d["fecha"].year if (d and d["fecha"]) else None),
                         "vu": vu_j})
             if d:
@@ -2281,6 +2589,51 @@ def poir_registro_computar(conn, empresa_id):
             "DO UPDATE SET valor_ejecutado=excluded.valor_ejecutado"),
             {"e": empresa_id, "s": s, "k": k, "v": v})
     return resumen
+
+
+def poir_ejecucion_acreditada(conn, empresa_id):
+    """Ejecución acreditada del POIR de la 688 por proyecto y servicio (Paso 4): valor planeado (POIR
+    vigente = último tramo de poir_plan), valor ejecutado y fecha de entrada en operación (registro),
+    % ejecutado, VIA688 (VP al 1-jul-2016 desde la entrada en operación, num. iii del art.
+    2.1.2.1.3.5.5) y PRR₀ (PR − TO al 30-jun-2026, par. 2 del art. 2.1.2.1.3.5.12). El % del servicio
+    se contrasta con el 80 % del parágrafo 1 del art. 2.1.2.1.3.5.14 (condición para cobrar el
+    CMI_POIR desde el primer año tarifario)."""
+    ut = conn.execute(text("SELECT max(tramo) FROM poir_plan WHERE empresa_id=:e"), {"e": empresa_id}).scalar()
+    plan = {}
+    if ut is not None:
+        for r in conn.execute(text(
+                "SELECT servicio, id_activo, max(nombre) nombre, sum(valor_poir) v, max(vida_util) vu "
+                "FROM poir_plan WHERE empresa_id=:e AND tramo=:t GROUP BY servicio, id_activo"),
+                {"e": empresa_id, "t": ut}).mappings().all():
+            plan[(r["servicio"], str(r["id_activo"]).strip())] = r
+    reg = {}
+    for r in conn.execute(text(
+            "SELECT servicio, id_activo, sum(valor_ejecutado) v, min(fecha_operacion) f "
+            "FROM poir_ejec_registro WHERE empresa_id=:e GROUP BY servicio, id_activo"),
+            {"e": empresa_id}).mappings().all():
+        reg[(r["servicio"], str(r["id_activo"]).strip())] = r
+    cp = {}
+    for r in conn.execute(text(
+            "SELECT servicio, id_activo, valor_via688, vp_cmi_q, vpr0, prr FROM cmi_proyecto "
+            "WHERE empresa_id=:e AND tipo='poir'"), {"e": empresa_id}).mappings().all():
+        cp[(r["servicio"], str(r["id_activo"]).strip())] = r
+    out = {}
+    for key in sorted(set(plan) | set(reg)):
+        s, idv = key
+        pl, rg, c = plan.get(key), reg.get(key), cp.get(key)
+        vp = float(pl["v"]) if (pl and pl["v"] is not None) else 0.0
+        ve = float(rg["v"]) if (rg and rg["v"] is not None) else 0.0
+        d = out.setdefault(s, {"filas": [], "plan": 0.0, "ejec": 0.0})
+        d["plan"] += vp
+        d["ejec"] += ve
+        d["filas"].append({"id": idv, "nombre": (pl["nombre"] if pl else None), "plan": vp, "ejec": ve,
+                           "pct": (ve / vp) if vp else None, "fecha": (rg["f"] if rg else None),
+                           "via688": (c["valor_via688"] if c else None), "vpr0": (c["vpr0"] if c else None),
+                           "vp": (c["vp_cmi_q"] if c else None), "prr": (c["prr"] if c else None)})
+    for s, d in out.items():
+        d["pct"] = (d["ejec"] / d["plan"]) if d["plan"] else None
+        d["cumple_80"] = (d["pct"] is not None and d["pct"] >= 0.80)
+    return out
 
 
 def poir_registro_cargar(conn, empresa_id, contenido, usuario_id=None):

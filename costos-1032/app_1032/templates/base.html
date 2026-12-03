@@ -52,12 +52,13 @@
           {% if req.aplica(pc,'bcr0') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='bcr' }}" href="/empresa/{{ emp.id }}/inversiones?sec=bcr">BCR de inicio</a></li>{% endif %}
           {% if req.aplica(pc,'bcr_anual') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='bcr_anual' }}" href="/empresa/{{ emp.id }}/inversiones?sec=bcr_anual">BCR expost del año</a></li>{% endif %}
           {% if req.aplica(pc,'poir688_plan') or req.aplica(pc,'poir688_ejec') %}
-          <li class="rail-subli"><details class="rail-sub" {{ 'open' if en_bcr and sec|default('') in ('poir','poir_ejec','bcr_poir','provision') }}>
+          <li class="rail-subli"><details class="rail-sub" {{ 'open' if en_bcr and sec|default('') in ('poir','poir_ejec','bcr_poir','vidif','provision') }}>
             <summary>POIR 688</summary>
             <ol class="rail-nav nonum">
               {% if req.aplica(pc,'poir688_plan') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='poir' }}" href="/empresa/{{ emp.id }}/inversiones?sec=poir">Planeado</a></li>{% endif %}
               {% if req.aplica(pc,'poir688_ejec') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='poir_ejec' }}" href="/empresa/{{ emp.id }}/inversiones?sec=poir_ejec">Ejecutado</a></li>{% endif %}
               {% if req.aplica(pc,'poir688_ejec') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='bcr_poir' }}" href="/empresa/{{ emp.id }}/inversiones?sec=bcr_poir">BCR_POIR</a></li>{% endif %}
+              {% if req.aplica(pc,'poir688_ejec') %}<li><a class="link {{ 'active' if en_bcr and sec|default('')=='vidif' }}" href="/empresa/{{ emp.id }}/inversiones?sec=vidif">Obras por fuera del POIR</a></li>{% endif %}
               <li><a class="link {{ 'active' if en_bcr and sec|default('')=='provision' }}" href="/empresa/{{ emp.id }}/inversiones?sec=provision">Provisión POIR (Res. 950)</a></li>
             </ol>
           </details></li>{% endif %}

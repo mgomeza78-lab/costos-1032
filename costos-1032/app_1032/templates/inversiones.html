@@ -17,7 +17,7 @@
 {% set s688 = es_inicio or sec in ('agua','bcr','poir','poir_ejec','bcr_poir') %}
 {% set s1032 = (not es_inicio) or sec in ('poir1032','poir1032_ejec') %}
 {% set ns = namespace(pasos=[]) %}
-{% if s688 %}{% set ns.pasos = ns.pasos + [('agua','Agua facturada'),('bcr','BCR de inicio'),('poir','POIR 688 planeado'),('poir_ejec','POIR 688 ejecutado'),('bcr_poir','POIR 688 · BCR_POIR'),('provision','Provisión POIR (Res. 950)'),('activos','Activos admin. y operativos'),('compensacion','Compensación de la base'),('base','Base de capital y CMI'),('proyeccion','Proyección del CMI')] %}{% endif %}
+{% if s688 %}{% set ns.pasos = ns.pasos + [('agua','Agua facturada'),('bcr','BCR de inicio'),('poir','POIR 688 planeado'),('poir_ejec','POIR 688 ejecutado'),('bcr_poir','POIR 688 · BCR_POIR'),('provision','Provisión POIR (Res. 950)'),('activos','Activos admin. y operativos'),('vidif','Obras por fuera del POIR'),('compensacion','Compensación de la base'),('base','Base de capital y CMI'),('proyeccion','Proyección del CMI')] %}{% endif %}
 {% if not es_inicio %}{% set ns.pasos = ns.pasos + [('bcr_anual','BCR expost del año')] %}{% endif %}
 {% if s1032 %}{% set ns.pasos = ns.pasos + [('poir1032','POIR 1032 · plan'),('poir1032_ejec','Ejecución de obras del año')] %}{% endif %}
 {% if not s688 %}{% set ns.pasos = ns.pasos + [('activos','Activos admin. y operativos'),('provision','Provisión POIR (Res. 950)')] %}{% endif %}
@@ -586,6 +586,45 @@ Columnas: <code>id_activo, servicio, anio_tarifario, valor_ejecutado</code> (sop
 </details>
 {% endif %}
 
+{# ---- Ejecución acreditada del POIR de la 688 por proyecto ---- #}
+{% if poir_acred %}
+<h3 class="serv-h" style="margin-top:18px">Ejecución acreditada del POIR de la 688 <span class="muted2">· por proyecto ($ dic-2014)</span></h3>
+<p class="muted2">Ejecución parcial por proyecto con su <b>fecha de entrada en operación</b>. <b>VIA688</b> = VP al 1-jul-2016
+del valor ejecutado, descontado desde su entrada en operación (num. iii del art. 2.1.2.1.3.5.5); lo no ejecutado (o que no
+entró en operación al 30-jun-2026) vale <b>cero</b>. <b>PRR₀</b> de lo ejecutado = PR − TO al 30-jun-2026 (par. 2 del
+art. 2.1.2.1.3.5.12), al entero mayor y mínimo 1; sin ejecución, PRR₀ = vida útil (referencia). El % de cada servicio se
+compara con el <b>80 %</b> del parágrafo 1 del art. 2.1.2.1.3.5.14 (condición para cobrar el CMI_POIR desde el primer año
+tarifario).</p>
+<div class="cards">
+{% for s in servicios %}{% set a = poir_acred.get(s) %}{% if a %}
+  <div class="card">
+    <div class="k">{{ bcr_serv[s] }} · ejecución acreditada</div>
+    <div class="v" style="font-size:24px">{{ ((a.pct or 0)*100)|round(1) }} %</div>
+    <div style="margin:6px 0">{{ bar(((a.pct or 0)*100), 'var(--good)' if a.cumple_80 else 'var(--amber)') }}</div>
+    <div class="muted2">{{ a.ejec|valor('$') }} de {{ a.plan|valor('$') }} planeados</div>
+    <div class="muted2">{% if a.cumple_80 %}<b style="color:#1f8a70">≥ 80 %</b>: puede cobrar el CMI_POIR desde el año 1{% else %}<b style="color:#b5342b">&lt; 80 %</b>: no alcanza la condición del par. 1, art. 2.1.2.1.3.5.14{% endif %}</div>
+  </div>
+{% endif %}{% endfor %}
+</div>
+<details style="margin:8px 0 2px">
+  <summary class="muted2" style="cursor:pointer">Detalle por proyecto</summary>
+  <div style="overflow-x:auto"><table class="tabla" style="margin-top:6px">
+    <thead><tr><th>Servicio</th><th>ID</th><th>Proyecto</th><th class="r">Planeado (M$)</th><th class="r">Ejecutado (M$)</th>
+      <th class="r">%</th><th class="c">Entrada en operación</th><th class="r">VIA688 (M$)</th><th class="r">VP ingreso (M$)</th><th class="r">VPR₀ (M$)</th><th class="r">PRR₀</th></tr></thead>
+    <tbody>{% for s in servicios %}{% set a = poir_acred.get(s) %}{% if a %}{% for f in a.filas %}
+      <tr><td>{% if loop.first %}{{ bcr_serv[s] }}{% endif %}</td><td class="comp">{{ f.id }}</td><td>{{ f.nombre or '—' }}</td>
+        <td class="num">{{ f.plan|millones(1) }}</td><td class="num">{{ f.ejec|millones(1) if f.ejec else '—' }}</td>
+        <td class="num">{{ ((f.pct*100)|round(1) ~ ' %') if f.pct is not none else '—' }}</td>
+        <td class="c">{{ f.fecha or '—' }}</td>
+        <td class="num">{{ f.via688|millones(1) if f.via688 is not none else '—' }}</td>
+        <td class="num">{{ f.vp|millones(1) if f.vp is not none else '—' }}</td>
+        <td class="num" style="{% if f.vpr0 is not none and f.vpr0 < 0 %}color:#b5342b{% endif %}">{{ f.vpr0|millones(1) if f.vpr0 is not none else '—' }}</td>
+        <td class="num">{{ f.prr|round(0)|int if f.prr is not none else '—' }}</td></tr>
+    {% endfor %}{% endif %}{% endfor %}</tbody>
+  </table></div>
+</details>
+{% endif %}
+
 {# ---- Desviación del ejecutado frente al planeado (por tramo) ---- #}
 {% if poir_desv %}
 <h3 class="serv-h" style="margin-top:18px">Desviación del ejecutado frente al planeado <span class="muted2">· CMI_POIR ($/m³ dic-2014)</span></h3>
@@ -714,9 +753,117 @@ arriba sobre el VNA a r688, no proyecto por proyecto. Los proyectos se definen p
 
 {% endif %}{# fin sec=poir_ejec #}
 
+{# ===================== OBRAS POR FUERA DEL POIR (VIDIF_688) ===================== #}
+{% if sec=='vidif' %}
+<h2 class="serv-h">Obras por fuera del POIR de la 688 · VIDIF_688</h2>
+<p class="muted2">Activos ejecutados durante la 688, <b>en operación al 30-jun-2026</b>, no incluidos en el POIR, con
+contribución a las metas del art. 9 de la Res. CRA 688 (mod. Res. 798 de 2017) — art. 2.1.2.1.3.5.6. <b>VA₀</b> = costo en el año
+de entrada en operación × IPC dic-2025 / IPC del mes de operación; sin descuento de ingreso ni capitalización con r688.
+<b>PRR₀</b> = PR − TO (PR por tipo de activo, tabla del art. 2.1.2.1.3.5.13), al entero mayor y mínimo 1. Entran a la
+<a href="/empresa/{{ emp.id }}/inversiones?sec=compensacion">compensación de la base</a>.
+<a href="/empresa/{{ emp.id }}/plantilla/vidif">Descargar plantilla</a>.</p>
+{% if puede_cargar %}
+<form method="post" action="/empresa/{{ emp.id }}/vidif-csv" enctype="multipart/form-data" class="up-form" style="margin:6px 0">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ NEXT }}">
+  <input type="file" name="archivos" accept=".csv,.xlsx,.xlsm" required>
+  <button class="btn" type="submit">Cargar obras por fuera del POIR</button>
+</form>
+{% endif %}
+<p class="hint">Obras con contribución a metas <b>POR CONFIRMAR</b>: {{ '<b>entran</b>'|safe if vidif._incluir_por_confirmar else '<b>no entran</b>'|safe }} a la base
+(parámetro en <a href="/empresa/{{ emp.id }}/inversiones?sec=compensacion">Compensación de la base</a>).</p>
+{% for s in servicios %}{% set v = vidif.get(s) %}
+<h3 class="serv-h" style="margin-top:14px">{{ bcr_serv[s] }}{% if v %} <span class="muted2">· {{ v.n }} obra(s) en la base · VA₀ {{ v.va0|valor('$') }}</span>{% endif %}</h3>
+{% if not v %}<p class="empty">Sin obras cargadas.</p>{% else %}
+<div style="overflow-x:auto"><table class="tabla">
+  <thead><tr><th>ID</th><th>Obra</th><th>Contrato</th><th>Tipo</th><th class="r">PR</th><th class="c">Operación</th>
+    <th class="r">Costo</th><th class="r">fa</th><th class="r">VA₀ (dic-2025)</th><th class="r">TO</th><th class="r">PRR₀</th><th class="c">¿Metas?</th><th>Estado</th></tr></thead>
+  <tbody>{% for o in v.obras %}
+    <tr{% if not o.incluida %} style="opacity:.6"{% endif %}><td class="comp">{{ o.id }}</td><td>{{ o.nombre or '—' }}</td><td class="muted2">{{ o.contrato or '—' }}</td>
+      <td>{{ o.tipo_activo or '—' }}</td><td class="num">{{ o.pr|round(0)|int if o.pr is not none else '—' }}</td>
+      <td class="c">{{ o.fecha or '—' }}</td><td class="num">{{ o.costo|valor('$') if o.costo is not none else '—' }}</td>
+      <td class="num">{{ o.fa|round(4) if o.fa is not none else '—' }}</td>
+      <td class="num">{{ o.va0|valor('$') if o.va0 is not none else '—' }}</td>
+      <td class="num">{{ o.to|round(2) if o.to is not none else '—' }}</td>
+      <td class="num">{{ o.prr|int if o.prr is not none else '—' }}</td>
+      <td class="c">{{ o.contribuyo }}</td>
+      <td>{% if o.incluida %}<span class="muted2">en la base</span>{% else %}<span style="color:#b5342b">excluida: {{ o.motivo }}</span>{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endif %}{% endfor %}
+{% endif %}{# fin sec=vidif #}
+
 {# ===================== PASO 5 · COMPENSACIÓN DE LA BASE DE CAPITAL ===================== #}
 {% if sec=='compensacion' %}
 <h2 class="serv-h">Paso 5 · Compensación de la base de capital</h2>
+<div style="border:1px solid #e7e2d4;border-radius:8px;padding:8px 10px;margin:6px 0 12px">
+  <b>Criterio para los VA₀ negativos del POIR de la 688</b>
+  <span class="muted2">· vigente: <b>{{ 'compensación sobre el conjunto (art. 2.1.2.1.5.2.1.1)' if modo_comp=='conjunto' else 'arrastrar al POIR futuro' }}</b></span>
+  {% if puede_cargar %}
+  <form method="post" action="/empresa/{{ emp.id }}/compensacion-modo" class="form-grid" style="margin-top:6px">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ NEXT }}">
+    {% for k, txt in modos_comp.items() %}
+    <label style="display:block"><input type="radio" name="modo" value="{{ k }}" {{ 'checked' if modo_comp==k else '' }}> <b>{{ 'Conjunto (por defecto)' if k=='conjunto' else 'Arrastrar' }}</b> <span class="muted2">— {{ txt }}</span></label>
+    {% endfor %}
+    <label style="display:block"><input type="checkbox" name="incluir_por_confirmar" {{ 'checked' if vidif._incluir_por_confirmar else '' }}> Incluir en la base las obras por fuera del POIR con contribución a metas «POR CONFIRMAR»</label>
+    <button class="btn" type="submit">Guardar criterio</button>
+  </form>
+  {% endif %}
+</div>
+{% set hay_conj = namespace(v=false) %}
+{% for s in servicios %}{% set c = conj.get(s) %}{% if c and (c.por_origen.get('bcr') or c.por_origen.get('poir')) %}{% set hay_conj.v = true %}{% endif %}{% endfor %}
+{% if hay_conj.v %}
+{% set ORIG = {'bcr': 'BCR heredada 688', 'poir': 'POIR 688', 'vidif': 'Obras por fuera del POIR', 'admin': 'Administrativos y operativos', 'terreno': 'Terrenos'} %}
+<p class="muted2">Compensación sobre el <b>conjunto</b> de activos del servicio (BCR + POIR + obras por fuera del POIR + VI_AO):
+los VA₀ negativos se descuentan de los positivos empezando por el <b>menor PRR₀</b> y, a igual PRR₀, por el <b>mayor valor</b>
+(art. 2.1.2.1.5.2.1.1). Los <b>terrenos</b> no absorben descuento: entran por valor × fa₀. Lo que queda alimenta
+<b>CI = r·BCR₀ + Σ VA₀c/PRR₀</b> y el <b>CMI = CI/CCP</b> del <a href="/empresa/{{ emp.id }}/inversiones?sec=base">Paso 6</a>.</p>
+{% for s in servicios %}{% set c = conj.get(s) %}{% if c %}
+<h3 class="serv-h" style="margin-top:16px">{{ bcr_serv[s] }}</h3>
+<div class="cards">
+  <div class="card"><div class="k">BCR₀ compensada</div><div class="v">{{ c.bcr0|valor('$') }}</div><div class="muted2">Σ cak {{ c.cak|valor('$') }}</div></div>
+  <div class="card"><div class="k">VA₀ negativos descontados</div><div class="v">{{ c.descuento|valor('$') }}</div>
+    <div class="muted2">{% if c.sin_absorber > 0 %}<b style="color:#b5342b">sin absorber {{ c.sin_absorber|valor('$') }}</b>: no se incluye el CMI y se compensa con nuevos activos{% else %}absorbidos por completo{% endif %}</div></div>
+  <div class="card"><div class="k">CMI = CI / CCP</div><div class="v">{{ c.cmi|valor('$') ~ ' /m³' if c.cmi is not none else '—' }}</div>
+    <div class="muted2">CI {{ c.ci|valor('$') }} · CCP {{ c.ccp|valor('m³') if c.ccp is not none else '—' }}</div></div>
+</div>
+{% if c.arrastrado %}<p class="hint">Sobre-recuperación del POIR <b>arrastrada</b> al POIR futuro: {{ c.arrastrado|valor('$') }} (no descontada de la BCR₀).</p>{% endif %}
+<table class="tabla" style="margin:6px 0">
+  <thead><tr><th>Origen</th><th class="r">Activos</th><th class="r">VA₀ positivos (M$)</th><th class="r">VA₀ negativos (M$)</th><th class="r">Descuento absorbido (M$)</th><th class="r">VA₀ compensado (M$)</th><th class="r">Σ cak (M$)</th></tr></thead>
+  <tbody>{% for k, g in c.por_origen.items() %}
+    <tr><td>{{ ORIG.get(k, k) }}</td><td class="num">{{ g.n }}</td><td class="num">{{ g.pos|millones(1) }}</td>
+      <td class="num" style="{% if g.neg %}color:#b5342b{% endif %}">{{ ('−' ~ (g.neg|millones(1))) if g.neg else '—' }}</td>
+      <td class="num">{{ g.descuento|millones(1) if g.descuento else '—' }}</td><td class="num">{{ g.va0d|millones(1) }}</td><td class="num">{{ g.cak|millones(1) }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+{% set absorb = c.activos|selectattr('descuento')|list %}
+<details style="margin:6px 0 2px"{{ ' open' if absorb else '' }}>
+  <summary class="muted2" style="cursor:pointer">Activos que absorben el descuento ({{ absorb|length }}) y prelación</summary>
+  <div style="overflow-x:auto"><table class="tabla" style="margin-top:6px">
+    <thead><tr><th class="c">Prelación</th><th>ID</th><th>Activo</th><th>Origen</th><th class="r">PRR₀</th><th class="r">VA₀ (M$)</th><th class="r">Descuento (M$)</th><th class="r">VA₀ compensado (M$)</th><th class="c">Estado</th></tr></thead>
+    <tbody>{% for a in absorb|sort(attribute='orden') %}
+      <tr><td class="c">{{ a.orden }}</td><td class="comp">{{ a.id }}</td><td>{{ a.nombre or '—' }}</td><td class="muted2">{{ ORIG.get(a.origen, a.origen) }}</td>
+        <td class="num">{{ a.prr|int if a.prr is not none else '—' }}</td><td class="num">{{ a.va0|millones(1) }}</td>
+        <td class="num">{{ a.descuento|millones(1) }}</td><td class="num">{{ a.va0d|millones(1) }}</td>
+        <td class="c">{% if a.desaparece %}<span style="background:#fde2e0;color:#b5342b;padding:1px 7px;border-radius:7px;font-size:11px">desaparece</span>{% else %}<span style="background:#fdf1d7;color:#8a6d1f;padding:1px 7px;border-radius:7px;font-size:11px">reducido</span>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</details>
+{% set negs = c.activos|selectattr('va0', 'lt', 0)|list %}
+{% if negs %}
+<details style="margin:6px 0 2px">
+  <summary class="muted2" style="cursor:pointer">VA₀ negativos (sobre-recuperación) ({{ negs|length }})</summary>
+  <div style="overflow-x:auto"><table class="tabla" style="margin-top:6px">
+    <thead><tr><th>ID</th><th>Activo</th><th>Origen</th><th class="r">VIA688 (M$ 2014)</th><th class="r">VP ingreso (M$ 2014)</th><th class="r">VA₀ (M$)</th><th class="c">Tratamiento</th></tr></thead>
+    <tbody>{% for a in negs %}
+      <tr><td class="comp">{{ a.id }}</td><td>{{ a.nombre or '—' }}</td><td class="muted2">{{ ORIG.get(a.origen, a.origen) }}</td>
+        <td class="num">{{ a.via688|millones(1) if a.via688 is not none else '—' }}</td><td class="num">{{ a.vp|millones(1) if a.vp is not none else '—' }}</td>
+        <td class="num" style="color:#b5342b">{{ a.va0|millones(1) }}</td><td class="c muted2">{{ 'arrastrado' if a.arrastrado else 'descontado' }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</details>
+{% endif %}
+{% endif %}{% endfor %}
+{% else %}
 <p class="muted2">La base de capital se arma con el <b>VA₀</b> de cada activo (VPR₀ × (1+r688)<sup>t</sup> × fa0, art. 2.1.2.1.3.5.5; los terrenos solo se actualizan por IPC, art. 2.1.2.1.3.5.4 par. 3; Pasos 2 y 3). El
 <b>art. 2.1.2.1.5.2.1.1</b> ordena <b>descontar los VA₀ⱼ negativos</b> (sobre-recuperación: lo que la tarifa 688 recaudó
 de más, típicamente POIR cobrado nivelado que no se ejecutó, con VIA688 = 0) <b>contra los activos positivos del mismo
@@ -788,12 +935,13 @@ administrativos y operativos</b> (<a href="/empresa/{{ emp.id }}/inversiones?sec
 del CMI de la 688 y no pudieron sobre-recuperar: entran a la base <b>sin reparto</b> (descuento cero, sin prelación). El
 <b>PRR₀</b> de cada activo sigue el parágrafo 2 del art. 2.1.2.1.3.5.12 (VUR − t para la base 688; PR − TO para el POIR),
 redondeado al entero mayor (art. 2.1.2.1.3.5.11). Montos en <b>millones</b> de pesos dic-2025 (M$).</p>
+{% endif %}{# fin hay_conj #}
 {% endif %}{# fin sec=compensacion #}
 
 {# ===================== PASO 6 · BASE DE CAPITAL Y CMI DE REFERENCIA ===================== #}
 {% if sec=='base' %}
 <h2 class="serv-h">Paso 6 · Base de capital regulada y CMI de referencia</h2>
-<p class="muted2">Consolida, <b>por componente tarifario</b>, el CMI que se venía cobrando frente al <b>CMI de referencia</b> de la 1032 sobre la <b>base compensada</b> (VA₀ = VPR₀ × (1+r688)<sup>t</sup> × fa0; terrenos = valor × fa0; compensados los VA₀ negativos, art. 2.1.2.1.5.2.1.1) y su <b>variación</b> —igual que el Paso 2—. Para cada componente: la base de capital (Σ VA₀), la <b>Σ cak</b>, el <b>CI = Σcak + base·r</b> y el <b>CMI = CI/CCP</b>. El <b>CMI_POIR</b>, con ejecución 0, compensa a <b>0</b> (su sobre-recuperación se arrastra para compensar POIR futuro). Al final, la <b>suma de los componentes</b> = CMI total de referencia, insumo del primer recálculo con la línea base al cierre de 2026. El detalle firmado del POIR está en el <a href="/empresa/{{ emp.id }}/inversiones?sec=bcr_poir">POIR 688 · BCR_POIR</a>.</p>
+<p class="muted2">Consolida, <b>por componente tarifario</b>, el CMI que se venía cobrando frente al <b>CMI de referencia</b> de la 1032 sobre la <b>base compensada</b> (VA₀ = VPR₀ × (1+r688)<sup>t</sup> × fa0; terrenos = valor × fa0; compensados los VA₀ negativos, art. 2.1.2.1.5.2.1.1) y su <b>variación</b> —igual que el Paso 2—. Para cada componente: la base de capital (Σ VA₀), la <b>Σ cak</b>, el <b>CI = Σcak + base·r</b> y el <b>CMI = CI/CCP</b>. Los VA₀ negativos del <b>POIR</b> no ejecutado se descuentan de los positivos del servicio según el criterio de la <a href="/empresa/{{ emp.id }}/inversiones?sec=compensacion">compensación de la base</a> (por defecto, sobre el conjunto, art. 2.1.2.1.5.2.1.1); el <b>CMI_POIR</b> queda con lo ejecutado. Al final, la <b>suma de los componentes</b> = CMI total de referencia, insumo del primer recálculo con la línea base al cierre de 2026. El detalle firmado del POIR está en el <a href="/empresa/{{ emp.id }}/inversiones?sec=bcr_poir">POIR 688 · BCR_POIR</a>.</p>
 
 {% set bA = bcr_ini.get(servicios[0]) %}
 <p class="hint"><b>Parámetros 688</b> (iguales para ambos servicios): r (remuneración) <b>{{ (r_emp*100)|round(2) }} %</b> (art. 2.1.2.1.3.1.7) ·
@@ -819,7 +967,7 @@ fa0 <b>{{ bA.fa0|round(4) if bA.fa0 is not none else '—' }}</b> · t = <b>{{ b
   <div class="card" style="border-color:var(--teal);box-shadow:0 0 0 1px var(--teal) inset">
     <div class="k">Referencia 1032 <span class="muted2" style="text-transform:none;letter-spacing:0">&middot; dic-2025</span></div>
     <div class="v" style="{% if refd is not none and refd < 0 %}color:#b5342b{% endif %}">{{ refd|valor('$') ~ ' /m³' if refd is not none else '—' }}</div>
-    <div class="muted2" style="margin-top:4px">CI / CCP sobre la base compensada.{% if c.key == 'poir' %} Con ejecución 0 queda en 0.{% endif %}</div>
+    <div class="muted2" style="margin-top:4px">CI / CCP sobre la base compensada.{% if c.key == 'poir' %} Solo lo ejecutado.{% endif %}{% if c.descuento %} Absorbió {{ c.descuento|valor('$') }} de VA₀ negativos.{% endif %}</div>
   </div>
   <div class="card">
     <div class="k">Variación real</div>
@@ -833,7 +981,8 @@ fa0 <b>{{ bA.fa0|round(4) if bA.fa0 is not none else '—' }}</b> · t = <b>{{ b
     <tr><td>Σ cak <span class="muted2">&middot; cuota anual de capital</span></td><td class="num">{{ c.cak|valor('$') if c.cak is not none else '—' }}</td></tr>
     <tr><td>CI = Σcak + {{ c.base_lab }}·r</td><td class="num">{{ c.ci|valor('$') if c.ci is not none else '—' }}</td></tr>
     <tr style="font-weight:600;background:#f3f8f6"><td>{{ c.label }} de referencia = CI / CCP</td><td class="num">{{ refd|valor('$') ~ ' /m³' if refd is not none else '—' }}</td></tr>
-    {% if c.key == 'poir' and c.raw is not none and c.raw < 0 %}<tr><td colspan="2" class="muted2" style="font-size:11.5px">Sobre-recuperación bruta <b>{{ c.raw|valor('$') }}</b> (ver <a href="/empresa/{{ emp.id }}/inversiones?sec=bcr_poir">BCR_POIR</a>): no se absorbe por falta de activo POIR positivo → se arrastra para compensar POIR futuro.</td></tr>{% endif %}
+    {% if c.key == 'poir' and c.modo %}{% if c.neg %}<tr><td colspan="2" class="muted2" style="font-size:11.5px">VA₀ negativos del POIR <b>{{ c.neg|valor('$') }}</b>: {% if c.modo == 'arrastrar' %}se arrastran para compensar POIR futuro (criterio alternativo).{% else %}descontados de los positivos del servicio (<a href="/empresa/{{ emp.id }}/inversiones?sec=compensacion">compensación de la base</a>).{% endif %}</td></tr>{% endif %}
+    {% elif c.key == 'poir' and c.raw is not none and c.raw < 0 %}<tr><td colspan="2" class="muted2" style="font-size:11.5px">Sobre-recuperación bruta <b>{{ c.raw|valor('$') }}</b> (ver <a href="/empresa/{{ emp.id }}/inversiones?sec=bcr_poir">BCR_POIR</a>): no se absorbe por falta de activo POIR positivo → se arrastra para compensar POIR futuro.</td></tr>{% endif %}
   </tbody>
 </table></div>
 {% endif %}
@@ -848,7 +997,7 @@ fa0 <b>{{ bA.fa0|round(4) if bA.fa0 is not none else '—' }}</b> · t = <b>{{ b
   <div class="card" style="border-color:var(--teal-deep);box-shadow:0 0 0 1px var(--teal-deep) inset">
     <div class="k">Referencia 1032 <span class="muted2" style="text-transform:none;letter-spacing:0">&middot; total</span></div>
     <div class="v">{{ bc.total_ref|valor('$') ~ ' /m³' if bc.total_ref is not none else '—' }}</div>
-    <div class="muted2" style="margin-top:4px">Σ de los componentes (POIR compensado = 0 con ejecución 0).</div>
+    <div class="muted2" style="margin-top:4px">Σ de los componentes sobre la base compensada.</div>
   </div>
   <div class="card">
     <div class="k">Variación real</div>

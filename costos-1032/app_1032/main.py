@@ -1437,6 +1437,9 @@ PLANTILLAS = {
          "acueducto,2,2409745366.43",
          "alcantarillado,1,4588694421.19",
          "alcantarillado,2,3270663687.81"]),
+    "vidif": ("plantilla_vidif_688.csv",
+        "id_obra,servicio,contrato,descripcion,tipo_activo,pr,fecha_operacion,costo,en_operacion,contribuyo_metas,observacion",
+        ["VIDIF-01,acueducto,CTO-000-2019,Descripción de la obra,Tubería,40,2019-08-15,1000000000,SI,POR CONFIRMAR,Soporte: acta de recibo"]),
     "poir_registro": ("plantilla_poir_registro.csv",
         "id_activo,servicio,anio_tarifario,valor_ejecutado,fecha_operacion,vida_util",
         ["1,acueducto,1,5265345905,2016-09-12,45",
@@ -1736,7 +1739,7 @@ def inversiones(request: Request, eid: int):
         return r
     user = session_user(request)
     sec = request.query_params.get("sec") or "agua"
-    if sec not in ("agua", "bcr", "poir", "poir_ejec", "bcr_poir", "compensacion", "base", "poir1032", "poir1032_ejec", "activos", "provision", "proyeccion", "bcr_anual"):
+    if sec not in ("agua", "bcr", "poir", "poir_ejec", "bcr_poir", "vidif", "compensacion", "base", "poir1032", "poir1032_ejec", "activos", "provision", "proyeccion", "bcr_anual"):
         sec = "agua"
     # El POIR del marco 1032 (prospectivo, desde el año 1) se separa del POIR 688 (histórico, inicio).
     marco_sec = "1032" if sec in ("poir1032", "poir1032_ejec") else "688"
@@ -1755,7 +1758,11 @@ def inversiones(request: Request, eid: int):
         poir_cumpl = bcr.poir_cumplimiento(conn, eid)           # cumplimiento del POIR ejecutado (Paso 4)
         bcr_ini = bcr.cmi_inicio(conn, eid, "bcr", r_emp)   # BCR₀/CMI_BCR del período de inicio (Paso 2)
         poir_ini = bcr.cmi_inicio(conn, eid, "poir", r_emp)  # VI_POIR₀/CMI_POIR del período de inicio (Paso 3)
-        base_comp = bcr.cmi_base_componentes(bcr_ini, poir_ini, comp_det, r_emp)  # desglose por componente (Paso 6)
+        conj = bcr.compensacion_conjunto(conn, eid, r_emp)      # compensación del conjunto (art. 2.1.2.1.5.2.1.1)
+        base_comp = bcr.cmi_base_componentes(bcr_ini, poir_ini, comp_det, r_emp, conj)  # desglose por componente (Paso 6)
+        poir_acred = bcr.poir_ejecucion_acreditada(conn, eid)   # ejecución acreditada del POIR 688 (Paso 4)
+        vidif = bcr.vidif_calculo(conn, eid)                    # obras por fuera del POIR (VIDIF_688)
+        modo_comp = bcr.modo_compensacion(conn, eid)
         _ap = request.query_params.get("anio_prov")
         prov_data = bcr.poir_provision(conn, eid, r_emp, int(_ap) if (_ap and _ap.isdigit()) else None)  # Provisión POIR (Paso 3)
         cmi_det = {"bcr": bcr.cmi_proyecto_detalle(conn, eid, "bcr"),
@@ -1792,6 +1799,8 @@ def inversiones(request: Request, eid: int):
         bcr_mods=bcr_mods, bcr_cmi=bcr_cmi, cmi_proy=cmi_proy, poir_plan=poir_plan,
         poir_desv=poir_desv, cumpl=cumpl, proy=proy, r_emp=r_emp,
         comp_det=comp_det, poir_cumpl=poir_cumpl, bcr_anual=bcr_anual, p1032=p1032,
+        conj=conj, poir_acred=poir_acred, vidif=vidif, modo_comp=modo_comp,
+        modos_comp=bcr.MODOS_COMPENSACION,
         puede_cargar=rbac.can(user, "cargar_mensual")))
 
 
@@ -4232,6 +4241,60 @@ def poir_registro_csv(request: Request, eid: int,
     if errs:
         aviso += ";+" + ",+".join(errs[:3]).replace(" ", "+") + ("+…" if len(errs) > 3 else "")
     return RedirectResponse(_dest(next, dflt, aviso), status_code=303)
+
+
+@app.post("/empresa/{eid}/vidif-csv")
+def vidif_csv(request: Request, eid: int, archivos: list[UploadFile] = File(..., alias="archivos"),
+              next: str = Form(""), csrf: str = Form("")):
+    """Cargue de las obras ejecutadas por fuera del POIR de la 688 (VIDIF_688, art. 2.1.2.1.3.5.6).
+    Reemplaza lo cargado; las obras entran a la compensación de la base (art. 2.1.2.1.5.2.1.1)."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=vidif"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(_dest(next, dflt, "err=No+autorizado"), status_code=303)
+    tot_ok, errs = 0, []
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        for arch in archivos:
+            if not getattr(arch, "filename", ""):
+                continue
+            ok, err = bcr.vidif_cargar(conn, eid, _leer_csv(arch), user.get("user_id"))
+            tot_ok += ok; errs += (err or [])
+    db.audit(scope_of(user), "vidif_csv", "empresa", eid, f"{tot_ok} obras")
+    aviso = f"msg=Obras+por+fuera+del+POIR:+{tot_ok}+cargada(s)"
+    if errs:
+        aviso += ";+" + ",+".join(errs[:3]).replace(" ", "+") + ("+…" if len(errs) > 3 else "")
+    return RedirectResponse(_dest(next, dflt, aviso), status_code=303)
+
+
+@app.post("/empresa/{eid}/compensacion-modo")
+def compensacion_modo(request: Request, eid: int, modo: str = Form("conjunto"),
+                      incluir_por_confirmar: str = Form(""), next: str = Form(""), csrf: str = Form("")):
+    """Parámetro de la empresa: compensación de los VA₀ negativos del POIR 688 sobre el conjunto
+    (art. 2.1.2.1.5.2.1.1, por defecto) o arrastre al POIR futuro; y si las obras VIDIF «POR
+    CONFIRMAR» entran a la base."""
+    if (r := _need_login(request)):
+        return r
+    if (bad := _bad_csrf(request, csrf)):
+        return bad
+    user = session_user(request)
+    dflt = f"/empresa/{eid}/inversiones?sec=compensacion"
+    if not rbac.can(user, "cargar_mensual"):
+        return RedirectResponse(_dest(next, dflt, "err=No+autorizado"), status_code=303)
+    with db.scope_conn(scope_of(user)) as conn:
+        if not _emp_or_redirect(conn, eid):
+            return RedirectResponse("/panel?err=Empresa+no+disponible", status_code=303)
+        ok, e = bcr.set_modo_compensacion(conn, eid, (modo or "").strip(),
+                                          incluir_por_confirmar in ("on", "1", "true", "si"))
+    if not ok:
+        return RedirectResponse(_dest(next, dflt, "err=" + e.replace(" ", "+")), status_code=303)
+    db.audit(scope_of(user), "compensacion_modo", "empresa", eid, modo)
+    return RedirectResponse(_dest(next, dflt, "msg=Criterio+de+compensación+guardado"), status_code=303)
 
 
 @app.post("/empresa/{eid}/bcr-poir-mods")
