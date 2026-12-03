@@ -117,6 +117,17 @@ with db.scope_conn({"allow_all": True, "empresa_ids": [], "user_id": 1}) as conn
     cmo = bv.resumen(conn, 1, "CMO")
     check(near(cmo["principal"]["total"][2011]["ac"], 600_000), "CMO Ac sigue 600.000 (clase 7 no usa el %)")
 
+# 3b) El % admite al menos 4 decimales (EMDUPAR: 44,869493 %), con coma decimal.
+_tk = tok("/empresa/1/balance?comp=CMA")
+c.post("/empresa/1/balance-reparto", data={"pct_ac": "44,869493", "comp": "CMA", "csrf": _tk},
+       follow_redirects=False)
+with db.scope_conn({"allow_all": True, "empresa_ids": [], "user_id": 1}) as conn:
+    import ingesta as _ing
+    check(abs(_ing.get_pct_ac(conn, 1) - 0.44869493) < 1e-12, "el % Ac guarda 6 decimales (44,869493 %)")
+check("44,869493" in c.get("/empresa/1/balance?comp=CMA").text, "el formulario muestra el % con 6 decimales")
+c.post("/empresa/1/balance-reparto", data={"pct_ac": "70", "comp": "CMA", "csrf": tok("/empresa/1/balance?comp=CMA")},
+       follow_redirects=False)
+
 # ---------------- 4) Ajustes manuales: desagregación CAC-5 (informativa) + exclusión (se resta) ----------------
 print("\n== desagregaciones CAC-4/5/6 (informativas) + exclusión explícita (se resta del numerador) ==")
 # % Ac quedó en 0,70 tras la sección 3; el bruto del CMA 2011 = CAC-1 1.000.000 => Ac 700k / Al 300k.
