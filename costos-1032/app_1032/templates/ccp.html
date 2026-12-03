@@ -115,15 +115,18 @@ indicador. Las barras arrancan en cero.</p>
     <tr><td>IPUF* · estándar del período</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{{ n2(fy.ipuf_estandar) if fy else n2(ccp.ipuf_estrella) }}</td>{% endfor %}</tr>
     <tr><td>Pérdidas reales (m³)</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{% if fy and fy.perdidas_reales is not none %}{{ fy.perdidas_reales|valor }}{% else %}<span class="mut">—</span>{% endif %}</td>{% endfor %}</tr>
     <tr><td>Estándar reconocible · IPUF*·N (m³)</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{% if fy and fy.perdidas_estandar is not none %}{{ fy.perdidas_estandar|valor }}{% else %}<span class="mut">—</span>{% endif %}</td>{% endfor %}</tr>
-    <tr class="ccp-total"><td><b>CCP = (ISUF − IPUF*)·N</b></td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num"><b>{% if fy and fy.ccp is not none %}{{ fy.ccp|valor }}{% else %}—{% endif %}</b></td>{% endfor %}</tr>
+    {% if ffap %}<tr><td>CCP sin Fap = (ISUF − IPUF*)·N</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{% if fy and fy.ccp_sin_fap is not none %}{{ fy.ccp_sin_fap|valor }}{% else %}<span class="mut">—</span>{% endif %}</td>{% endfor %}</tr>
+    <tr><td>Ajuste Fap·N (m³)</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{% if fy and fy.fap_aplicado %}−{{ (fy.ccp_sin_fap - fy.ccp)|valor }}{% else %}<span class="mut">no aplica</span>{% endif %}</td>{% endfor %}</tr>{% endif %}
+    <tr class="ccp-total"><td><b>CCP = (ISUF{% if ffap %} − Fap{% endif %} − IPUF*)·N</b></td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num"><b>{% if fy and fy.ccp is not none %}{{ fy.ccp|valor }}{% else %}—{% endif %}</b></td>{% endfor %}</tr>
     <tr><td>Pérdidas sobre el estándar (CCP − AF)</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{% if fy and fy.sobre_estandar is not none %}{{ fy.sobre_estandar|valor }}{% else %}<span class="mut">—</span>{% endif %}</td>{% endfor %}</tr>
     <tr><td>Recuperación = AF/CCP</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num">{{ pc(fy.recuperacion) if fy else pc(none) }}</td>{% endfor %}</tr>
     <tr><td><b>Nivel de castigo</b> = 1 − AF/CCP</td>{% for c in ccp.anio_cols %}{% set fy = ccp.por_anio[c.anio].get(s) %}<td class="num"><b>{{ pc(fy.castigo if (fy and fy.castigo and fy.castigo > 0) else (0 if fy else none)) }}</b></td>{% endfor %}</tr>
   </tbody>
 </table>
 {% if ffap is not none %}
-<p class="muted2" style="margin:2px 0 8px">Fap (ajuste optativo del ISUF, parágrafo 3): <b>{{ n2(ffap) }}</b>
-m³/susc·mes. Se muestra como referencia; el CCP del estudio se calcula con el ISUF sin ajustar.</p>
+<p class="muted2" style="margin:2px 0 8px">Fap (ajuste del ISUF, parágrafo 3 del art. 2.1.2.1.3.3.1): <b>{{ n2(ffap) }}</b>
+m³/susc·mes. Cuando el ajuste aplica, se descuenta del ISUF en el CCP de acueducto y de alcantarillado
+(CCP = (ISUF − Fap − IPUF*)·N); no se aplica cuando el CCP es igual al AF.</p>
 {% endif %}
 
 <p class="hint">El CCP es el <b>denominador</b> del cargo por consumo y el cobro se hace sobre AF: las pérdidas

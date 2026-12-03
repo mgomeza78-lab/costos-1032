@@ -85,5 +85,29 @@ with db.engine_owner.connect() as cn:
 check(row and row["ivh"] == "alta" and (row["fap"] == fap_prev),
       "AMB no alteró el Fap de Las Ceibas")
 
+print("== El CCP descuenta el Fap cuando aplica (CCP = (ISUF − Fap − IPUF*)·N) ==")
+import ccp_view as cv
+import recalculo_service as rs
+with db.engine_owner.begin() as cn:
+    prev = cn.execute(text("SELECT fap, aplica FROM ccp_fap WHERE empresa_id=:e"), {"e": EID}).first()
+    cn.execute(text("UPDATE ccp_fap SET fap=1.6, aplica=true WHERE empresa_id=:e"), {"e": EID})
+    anios = cv.anios_con_datos(cn, EID)[:1]
+    ipf = rs.ipuf_estrella(cn, EID)
+    ind = cv.indicadores(cn, EID, anios, ipf)
+    for s_, f_ in ind.items():
+        if f_["ccp_sin_fap"] is None:
+            continue
+        if f_["isuf"] is not None and f_["n"] > 0:
+            check(f_["fap_aplicado"] and abs((f_["ccp_sin_fap"] - f_["ccp"]) - 1.6 * f_["n"]) < 1,
+                  f"{s_}: CCP con Fap = CCP sin Fap − 1,60·N ({f_['ccp']:,.0f} vs {f_['ccp_sin_fap']:,.0f})")
+        else:
+            check(not f_["fap_aplicado"] and f_["ccp"] == f_["ccp_sin_fap"],
+                  f"{s_}: CCP = AF, el Fap no se aplica")
+    cn.execute(text("UPDATE ccp_fap SET aplica=false WHERE empresa_id=:e"), {"e": EID})
+    ind2 = cv.indicadores(cn, EID, anios, ipf)
+    check(all(not f_["fap_aplicado"] for f_ in ind2.values()), "con aplica=false el CCP no cambia")
+    cn.execute(text("UPDATE ccp_fap SET fap=:f, aplica=:a WHERE empresa_id=:e"),
+               {"e": EID, "f": prev[0], "a": prev[1]})
+
 print("\n" + ("TODAS LAS PRUEBAS DE CCP/FAP PASARON" if not _fail else f"FALLARON {len(_fail)}: {_fail}"))
 raise SystemExit(1 if _fail else 0)

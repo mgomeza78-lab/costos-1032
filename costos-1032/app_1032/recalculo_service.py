@@ -23,6 +23,7 @@ tiene macromedición propia, el IPUF real se estima con el del acueducto del mis
 """
 from sqlalchemy import text
 import energia_quimicos_service as eq
+import ccp_service as ccp_fap_svc
 
 CONCEPTOS = ("CACe", "COCe", "CE", "CIQ", "COIR", "ICTA", "ITO", "TA")
 PERIODOS = [(2026, m) for m in (7, 8, 9, 10, 11, 12)]   # período de inicio (6 meses)
@@ -70,7 +71,7 @@ def _drivers_mes(conn, empresa_id):
     return d
 
 
-def ccp_mes(af, ap, n, ipuf, ipuf_real_ext=None):
+def ccp_mes(af, ap, n, ipuf, ipuf_real_ext=None, fap=0.0):
     """Consumo corregido por pérdidas del mes (art. 2.1.2.1.3.3.1), SIN tope:
     CCP = (ISUF − IPUF*)·N = AP − IPUF*·N. Devuelve (ccp, perdidas_reales, sobre_estandar),
     donde sobre_estandar = pérdidas reales − estándar = CCP − AF (puede ser negativo si el
@@ -79,14 +80,18 @@ def ccp_mes(af, ap, n, ipuf, ipuf_real_ext=None):
     · Con AP (acueducto): perdidas_reales = AP − AF; CCP = AP − IPUF*·N.
     · Sin AP pero con `ipuf_real_ext` (alcantarillado: IPUF real estimado del acueducto):
       perdidas_reales = ipuf_real_ext·N; CCP = AF + (ipuf_real_ext − IPUF*)·N.
-    · Sin AP y sin estimación: CCP = AF (no se puede corregir)."""
+    · Sin AP y sin estimación: CCP = AF (no se puede corregir).
+    · `fap` (parágrafo 3): si aplica, se descuenta del ISUF → CCP = (ISUF − Fap − IPUF*)·N. Solo
+      en los dos casos de fórmula; cuando CCP = AF no se toca."""
     estandar = ipuf * n          # m³ del mes (IPUF* es m³/susc·mes)
+    ajuste = (fap or 0.0) * n
     if ap and ap > 0 and n > 0:
         perdidas_reales = max(ap - af, 0.0)
-        return max(ap - estandar, 0.0), perdidas_reales, perdidas_reales - estandar
+        return max(ap - ajuste - estandar, 0.0), perdidas_reales, perdidas_reales - estandar
     if ipuf_real_ext is not None and n > 0:
         perdidas_reales = ipuf_real_ext * n
-        return max(af + perdidas_reales - estandar, 0.0), perdidas_reales, perdidas_reales - estandar
+        return (max(af + perdidas_reales - ajuste - estandar, 0.0), perdidas_reales,
+                perdidas_reales - estandar)
     return af, 0.0, 0.0
 
 
@@ -129,6 +134,9 @@ def recalcular(conn, empresa_id):
     if not base:
         return 0
     ipuf = ipuf_estrella(conn, empresa_id)
+    # Fap (parágrafo 3 del art. 2.1.2.1.3.3.1): único por empresa; se lee una vez.
+    _f = ccp_fap_svc.get(conn, empresa_id)
+    fap = float(_f["fap"]) if (_f and _f["aplica"] and _f["fap"] is not None) else 0.0
     drivers = _drivers_mes(conn, empresa_id)
     # Drivers del acueducto por (año, mes), para estimar el IPUF real del alcantarillado (sin
     # macromedición propia) según el art. 2.1.2.1.3.3.1 (fórmula de CCP_al).
@@ -185,7 +193,7 @@ def recalcular(conn, empresa_id):
                 da = ac_drv.get((a, m))
                 if da and da.get("ap", 0) > 0 and da.get("n", 0) > 0:
                     ipuf_ext = (da["ap"] - da["af"]) / da["n"]
-            ccp_m, perd_real, _ = ccp_mes(af_mes, ap_mes, n_mes, ipuf, ipuf_ext)
+            ccp_m, perd_real, _ = ccp_mes(af_mes, ap_mes, n_mes, ipuf, ipuf_ext, fap)
             ianc = (perd_real / ap_mes * 100.0) if ap_mes else None
             num, origen = _numeradores(bs, nums.get((servicio, a, m)))
             # Reemplazo de CE/CIQ por el valor reconocido del módulo (anual del año base i-2, /12).

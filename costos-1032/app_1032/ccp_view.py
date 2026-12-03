@@ -6,7 +6,7 @@ Reúne, de forma trazable, TODO lo que entra al CCP del período de inicio:
   · indicadores por unidad de facturación: ICUF, IPUF (real), ISUF = ICUF + IPUF;
   · IPUF real vs IPUF aplicado en el CCP (tope IPUF*, art. 2.1.2.1.3.5.2 par. 1);
   · senda de gradualidad del IPUF* por año tarifario (art. 2.1.2.1.2.3);
-  · Fap (ajuste optativo del ISUF, ccp_service) e ISUF ajustado;
+  · Fap (ajuste del ISUF, ccp_service): si aplica, CCP = (ISUF − Fap − IPUF*)·N;
   · CCP resultante = AF + pérdidas reconocidas.
 
 No inventa datos: lo que no esté cargado se reporta como faltante.
@@ -88,6 +88,12 @@ def indicadores(conn, empresa_id, anios, ipuf_estrella, meses=None):
         CCP_al = (ISUF_ac − ICUF_ac + ICUF_al − IPUF*)·N_al = AF_al + (IPUF_real_ac − IPUF*)·N_al.
     """
     datos = _agg(conn, empresa_id, anios, meses)
+    # Fap (ajuste del ISUF, parágrafo 3 del art. 2.1.2.1.3.3.1). Es ÚNICO por empresa (se construye
+    # sobre el ISUF del acueducto) y, cuando aplica, se descuenta del ISUF en el CCP de acueducto y
+    # de alcantarillado: CCP = (ISUF − Fap − IPUF*)·N. Solo cuando el CCP sale de la fórmula.
+    f = ccp.get(conn, empresa_id)
+    fap_val = float(f["fap"]) if (f and f["fap"] is not None) else None
+    fap_aplica = bool(f and f["aplica"] and fap_val)
     # IPUF real (por unidad) del acueducto, para estimar el de alcantarillado.
     ipuf_real_ac = None
     for s, d in datos.items():
@@ -101,7 +107,8 @@ def indicadores(conn, empresa_id, anios, ipuf_estrella, meses=None):
                 "icuf": None, "ipuf_real": None, "isuf": None, "ipuf_estandar": ipuf_estrella,
                 "perdidas_reales": None, "perdidas_estandar": (ipuf_estrella * n if n > 0 else None),
                 "ccp": None, "sobre_estandar": None, "recuperacion": None, "castigo": None,
-                "estimado": False, "usa_ap": ap > 0, "fap": None, "isuf_ajustado": None, "falta": []}
+                "estimado": False, "usa_ap": ap > 0, "fap": None, "isuf_ajustado": None,
+                "ccp_sin_fap": None, "fap_aplicado": False, "falta": []}
         if n <= 0:
             fila["falta"].append("suscriptores (Σ suscriptores-mes = 0)")
         if af <= 0:
@@ -131,18 +138,19 @@ def indicadores(conn, empresa_id, anios, ipuf_estrella, meses=None):
             if _es_acueducto(s):
                 fila["falta"].append("m³ producidos (macromedición)")
 
-        # Fap (ajuste optativo del ISUF, parágrafo 3). Es ÚNICO por empresa (se construye sobre el
-        # ISUF del acueducto) y aplica por igual al CCP de acueducto y de alcantarillado.
-        f = ccp.get(conn, empresa_id)
-        if f and f["fap"] is not None:
-            fila["fap"] = float(f["fap"])
+        # Fap: el CCP de fórmula se guarda sin Fap (para mostrarlo) y se le descuenta Fap·N.
+        if f and fap_val is not None:
+            fila["fap"] = fap_val
             fila["fap_meta"] = {"ivh": f["ivh"], "metodologia": f["metodologia"],
                                 "cumplio_meta": f["cumplio_meta"], "ipuf_real_fap": f["ipuf_real"],
                                 "aplica": f["aplica"]}
             if fila["isuf"] is not None:
-                fila["isuf_ajustado"] = fila["isuf"] - float(f["fap"])
-                # El Fap es optativo; se muestra como referencia pero el CCP del estudio se calcula
-                # con el ISUF sin ajustar, igual que el motor de recálculo (coherencia).
+                fila["isuf_ajustado"] = fila["isuf"] - fap_val
+        if fila["ccp"] is not None:
+            fila["ccp_sin_fap"] = fila["ccp"]
+            if fap_aplica and fila["isuf"] is not None and n > 0:
+                fila["ccp"] = fila["ccp"] - fap_val * n
+                fila["fap_aplicado"] = True
 
         # Derivados del CCP: pérdidas sobre el estándar, recuperación (AF/CCP) y castigo.
         if fila["ccp"] is not None:

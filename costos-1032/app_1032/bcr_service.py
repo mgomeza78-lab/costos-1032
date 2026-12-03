@@ -447,7 +447,7 @@ def ipc_dic(conn, anio):
 
 
 def ccp_desde_consumos(conn, empresa_id, servicio, anio=2025, ipuf=IPUF_INICIO):
-    """CCP del año (art. 2.1.2.1.3.3.1), SIN tope: CCP = (ISUF − IPUF*)·N = AP − IPUF*·N.
+    """CCP del año (art. 2.1.2.1.3.3.1), SIN tope: CCP = (ISUF − Fap − IPUF*)·N = AP − (Fap + IPUF*)·N.
     AP = Σ m³ producidos (macromedición) del año. IPUF* = 6 m³/susc·mes en el período de inicio.
     En alcantarillado (sin macromedición propia) el IPUF real se estima con el del acueducto del
     mismo año. Si no hay forma de estimar las pérdidas, CCP = AF (sin corrección). None si no hay
@@ -459,11 +459,16 @@ def ccp_desde_consumos(conn, empresa_id, servicio, anio=2025, ipuf=IPUF_INICIO):
     if not row or not row["n"] or not row["susc"]:
         return None
     af = float(row["m3"]); n = float(row["susc"])
+    # Fap (parágrafo 3 del art. 2.1.2.1.3.3.1): si aplica, CCP = (ISUF − Fap − IPUF*)·N, en los dos
+    # casos de fórmula (no cuando CCP = AF). Mismo criterio que ccp_view.indicadores.
+    _f = conn.execute(text("SELECT fap, aplica FROM ccp_fap WHERE empresa_id=:e"),
+                      {"e": empresa_id}).mappings().first()
+    ajuste = (float(_f["fap"]) * n) if (_f and _f["aplica"] and _f["fap"]) else 0.0
     ap = float(conn.execute(text(
         "SELECT coalesce(sum(m3_producido),0) FROM macromedicion WHERE empresa_id=:e AND servicio=:s AND anio=:a"),
         {"e": empresa_id, "s": servicio, "a": anio}).scalar() or 0.0)
     if ap > 0:
-        return ap - float(ipuf) * n
+        return ap - ajuste - float(ipuf) * n
     # Sin AP propio (alcantarillado): estima el IPUF real con el del acueducto del año base.
     ac = conn.execute(text(
         "SELECT coalesce(sum(m3_facturados),0) AS af, coalesce(sum(suscriptores),0) AS susc "
@@ -474,7 +479,7 @@ def ccp_desde_consumos(conn, empresa_id, servicio, anio=2025, ipuf=IPUF_INICIO):
         {"e": empresa_id, "a": anio}).scalar() or 0.0)
     if ac and ac["susc"] and ap_ac > 0:
         ipuf_real_ac = (ap_ac - float(ac["af"])) / float(ac["susc"])
-        return af + (ipuf_real_ac - float(ipuf)) * n
+        return af + (ipuf_real_ac - float(ipuf)) * n - ajuste
     return af
 
 

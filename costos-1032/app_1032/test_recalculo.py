@@ -57,6 +57,16 @@ ccp4, pr4, sob4 = rs.ccp_mes(af=800000, ap=0, n=90000, ipuf=6, ipuf_real_ext=10)
 check(abs(ccp4 - (800000 + (10 - 6) * 90000)) < 1 and abs(pr4 - 10 * 90000) < 1,
       f"alcantarillado estimado: CCP = AF + (IPUFac−IPUF*)·N = {800000 + (10 - 6) * 90000:,.0f} (obtenido {ccp4:,.0f})")
 
+# Fap (parágrafo 3): CCP = (ISUF − Fap − IPUF*)·N en los dos casos de fórmula; no toca CCP = AF.
+ccp5, _, _ = rs.ccp_mes(af=1463017, ap=2200000, n=122188, ipuf=6, fap=1.6)
+check(abs(ccp5 - (2200000 - (6 + 1.6) * 122188)) < 1,
+      f"acueducto con Fap 1,60: CCP = AP − (IPUF*+Fap)·N = {2200000 - 7.6 * 122188:,.0f} (obtenido {ccp5:,.0f})")
+ccp6, _, _ = rs.ccp_mes(af=800000, ap=0, n=90000, ipuf=6, ipuf_real_ext=10, fap=1.6)
+check(abs(ccp6 - (800000 + (10 - 6 - 1.6) * 90000)) < 1,
+      f"alcantarillado estimado con Fap: CCP = AF + (IPUFac − Fap − IPUF*)·N (obtenido {ccp6:,.0f})")
+ccp7, _, _ = rs.ccp_mes(af=500000, ap=0, n=50000, ipuf=6, fap=1.6)
+check(ccp7 == 500000, "Fap no se aplica cuando CCP = AF")
+
 # ---------------- 2) Reproducción del año base ----------------
 print("== Reproducción de los componentes validados (drivers = año base) ==")
 with db.engine_owner.connect() as cn:
